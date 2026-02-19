@@ -1,0 +1,45 @@
+{
+    "policy_version": "AU-STUDENT-500-2026",
+    "country": "Australia",
+    "visa_type": "Student 500",
+    "last_updated": "2026-02-19",
+    "sources": [
+      {
+        "name": "Home Affairs - Student visa (Subclass 500)",
+        "url": "https://immi.homeaffairs.gov.au/visas/getting-a-visa/visa-listing/student-500"
+      },
+      {
+        "name": "Home Affairs - Genuine Student requirement",
+        "url": "https://immi.homeaffairs.gov.au/visas/getting-a-visa/visa-listing/student-500/genuine-student-requirement"
+      }
+    ],
+    "rules": {
+      "english": {
+        "ielts_overall_min": 6.5
+      },
+      "financial": {
+        "bank_statement_months_min": 3,
+        "deposit_spike_allowed": false
+      },
+      "academic": {
+        "gpa_min_recommended": 3.0,
+        "study_gap_warn_years": 2,
+        "study_gap_fail_years": 5
+      },
+      "coe": {
+        "must_exist": true
+      },
+      "consistency": {
+        "name_match_required": true
+      },
+      "gs": {
+        "required_checks": [
+          "course_rationale",
+          "career_benefit",
+          "study_continuity",
+          "home_country_ties",
+          "genuine_intent"
+        ]
+      }
+    }
+  }

@@ -1,292 +1,438 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from "react";
+import { fetchPolicyVersions, submitVisaReview, submitSopAnalyze } from "./api";
+import "./styles.css";
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-const acceptedExtensions = '.pdf,.docx,.txt';
-
-const emptyVisaFiles = {
-  transcript: null,
-  bank_statement: null,
-  english_proficiency_test: null,
-  coe: null
-};
-
-function renderLabel(key) {
-  const labels = {
-    transcript: 'Transcript',
-    bank_statement: 'Bank Statement',
-    english_proficiency_test: 'English Proficiency Test',
-    coe: 'COE'
-  };
-  return labels[key] || key;
+/* ---------- UI helpers ---------- */
+function Badge({ type, children }) {
+  return <span className={`badge badge-${type}`}>{children}</span>;
 }
 
-function App() {
-  const [activeTab, setActiveTab] = useState('visa');
-  const [visaFiles, setVisaFiles] = useState(emptyVisaFiles);
-  const [sopFile, setSopFile] = useState(null);
+function Card({ title, right, children }) {
+  return (
+    <div className="card">
+      <div className="card-header">
+        <h3>{title}</h3>
+        {right ? <div className="card-right">{right}</div> : null}
+      </div>
+      <div className="card-body">{children}</div>
+    </div>
+  );
+}
 
-  const [visaLoading, setVisaLoading] = useState(false);
-  const [sopLoading, setSopLoading] = useState(false);
-  const [visaResult, setVisaResult] = useState(null);
-  const [sopResult, setSopResult] = useState(null);
-  const [visaError, setVisaError] = useState('');
-  const [sopError, setSopError] = useState('');
+function JsonBlock({ data }) {
+  return <pre className="json">{JSON.stringify(data, null, 2)}</pre>;
+}
 
+function riskBadgeType(risk) {
+  if (!risk) return "neutral";
+  const r = String(risk).toLowerCase();
+  if (r === "low") return "ok";
+  if (r === "medium") return "warn";
+  if (r === "high") return "bad";
+  return "neutral";
+}
+
+function statusBadgeType(status) {
+  if (!status) return "neutral";
+  const s = String(status).toUpperCase();
+  if (s === "PASS") return "ok";
+  if (s === "WARN") return "warn";
+  if (s === "FAIL") return "bad";
+  return "neutral";
+}
+
+function scoreToBadge(score) {
+  const n = Number(score || 0);
+  if (n >= 75) return "ok";
+  if (n >= 55) return "warn";
+  return "bad";
+}
+
+function FileField({ label, onChange, optional }) {
+  return (
+    <div className="field">
+      <div className="field-left">
+        <div className="field-label">{label}</div>
+        <div className="field-hint">{optional ? "optional" : "required"}</div>
+      </div>
+      <input
+        className="file"
+        type="file"
+        accept=".pdf,.png,.jpg,.jpeg,.txt,.doc,.docx"
+        onChange={(e) => onChange(e.target.files?.[0] || null)}
+      />
+    </div>
+  );
+}
+
+function Progress({ value }) {
+  const v = Math.max(0, Math.min(100, Number(value || 0)));
+  return (
+    <div className="progress">
+      <div className="progress-bar" style={{ width: `${v}%` }} />
+    </div>
+  );
+}
+
+/* ---------- Pages ---------- */
+function VisaPage({
+  policyVersions,
+  policyVersion,
+  setPolicyVersion,
+  files,
+  setFiles,
+  loading,
+  error,
+  result,
+  onAnalyzeVisa,
+}) {
   const canSubmitVisa = useMemo(() => {
-    return Object.values(visaFiles).every((value) => value instanceof File);
-  }, [visaFiles]);
+    return (
+      files.transcript &&
+      files.bank_statement &&
+      files.english_proficiency_test &&
+      files.coe &&
+      !loading
+    );
+  }, [files, loading]);
 
-  const handleVisaFile = (field, file) => {
-    setVisaFiles((prev) => ({ ...prev, [field]: file || null }));
-  };
+  function onFileChange(key, file) {
+    setFiles((prev) => ({ ...prev, [key]: file }));
+  }
 
-  const submitVisaReview = async (event) => {
-    event.preventDefault();
-    setVisaError('');
-    setVisaResult(null);
-    setVisaLoading(true);
+  return (
+    <div className="grid">
+      <Card
+        title="Visa Analyzer"
+        right={
+          <div className="policy-row">
+            <label className="label">Policy</label>
+            <select
+              className="select"
+              value={policyVersion}
+              onChange={(e) => setPolicyVersion(e.target.value)}
+            >
+              {policyVersions.length ? (
+                policyVersions.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))
+              ) : (
+                <option value="">(no policies found)</option>
+              )}
+            </select>
+          </div>
+        }
+      >
+        <div className="form">
+          <FileField label="Transcript" onChange={(f) => onFileChange("transcript", f)} />
+          <FileField label="Bank Statement" onChange={(f) => onFileChange("bank_statement", f)} />
+          <FileField label="English Test" onChange={(f) => onFileChange("english_proficiency_test", f)} />
+          <FileField label="CoE" onChange={(f) => onFileChange("coe", f)} />
+          <button className="btn" onClick={onAnalyzeVisa} disabled={!canSubmitVisa}>
+            {loading ? "Analyzing..." : "Analyze Visa File Set"}
+          </button>
+          {error ? <div className="error">{error}</div> : null}
+        </div>
+      </Card>
 
-    try {
-      const formData = new FormData();
-      formData.append('transcript', visaFiles.transcript);
-      formData.append('bank_statement', visaFiles.bank_statement);
-      formData.append('english_proficiency_test', visaFiles.english_proficiency_test);
-      formData.append('coe', visaFiles.coe);
+      <Card
+        title="Results"
+        right={
+          result ? (
+            <div className="result-top">
+              <Badge type={riskBadgeType(result.overall_risk)}>{result.overall_risk}</Badge>
+              <span className="score">{Math.round(result.overall_score)} / 100</span>
+            </div>
+          ) : (
+            <Badge type="neutral">Waiting</Badge>
+          )
+        }
+      >
+        {!result ? (
+          <div className="empty">
+            Upload documents and click <b>Analyze</b> to see results.
+          </div>
+        ) : (
+          <div className="results">
+            <Card title="Summary">
+              <p className="p">{result.summary}</p>
+              {Array.isArray(result.next_actions) && result.next_actions.length ? (
+                <ul className="list">
+                  {result.next_actions.map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </Card>
 
-      const response = await fetch(`${API_URL}/api/visa-review`, {
-        method: 'POST',
-        body: formData
-      });
+            <div className="row2">
+              <Card
+                title="Rule Score"
+                right={<span className="score">{Math.round(result.rule_score ?? 0)} / 100</span>}
+              >
+                <Progress value={result.rule_score ?? 0} />
+                <div className="mini">
+                  {(result.rule_score_breakdown || []).map((it, idx) => (
+                    <div className="mini-row" key={idx}>
+                      <Badge type={statusBadgeType(it.result)}>{it.result}</Badge>
+                      <div className="mini-text">
+                        <div className="mini-title">{it.rule}</div>
+                        {it.details ? <div className="mini-sub">{it.details}</div> : null}
+                      </div>
+                      <div className="mini-points">{it.points}</div>
+                    </div>
+                  ))}
+                </div>
+              </Card>
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Failed to analyze visa documents');
+              <Card title="Consistency Checks">
+                <div className="mini">
+                  {(result.consistency_checks || []).map((c, idx) => (
+                    <div className="mini-row" key={idx}>
+                      <Badge type={statusBadgeType(c.status)}>{c.status}</Badge>
+                      <div className="mini-text">
+                        <div className="mini-title">{c.check}</div>
+                        <div className="mini-sub">{c.details}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
+
+            <details className="details">
+              <summary>Extracted Facts (for transparency)</summary>
+              <JsonBlock data={result.extracted_facts || {}} />
+            </details>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function SopPage({ sopFile, setSopFile, sopLoading, sopError, sopResult, onAnalyzeSop }) {
+  return (
+    <div className="grid">
+      <Card title="SOP Analyzer">
+        <div className="form">
+          <FileField label="Upload SOP" onChange={(f) => setSopFile(f)} />
+          <button className="btn" onClick={onAnalyzeSop} disabled={!sopFile || sopLoading}>
+            {sopLoading ? "Analyzing SOP..." : "Analyze SOP"}
+          </button>
+          {sopError ? <div className="error">{sopError}</div> : null}
+        </div>
+      </Card>
+
+      <Card
+        title="SOP Results"
+        right={
+          sopResult ? (
+            <span className="score">{Math.round(sopResult.overall_score)} / 100</span>
+          ) : (
+            <Badge type="neutral">Waiting</Badge>
+          )
+        }
+      >
+        {!sopResult ? (
+          <div className="empty">
+            Upload SOP and click <b>Analyze SOP</b>.
+          </div>
+        ) : (
+          <div className="results">
+            <Card title="Summary">
+              <p className="p">{sopResult.summary}</p>
+            </Card>
+
+            <Card title="Dimensions">
+              <div className="mini">
+                {(sopResult.dimensions || []).map((d, idx) => (
+                  <div className="mini-row" key={idx}>
+                    <Badge type={scoreToBadge(d.score)}>{Math.round(d.score)}</Badge>
+                    <div className="mini-text">
+                      <div className="mini-title">{d.name}</div>
+                      <div className="mini-sub">{d.feedback}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            {(sopResult.strengths || []).length ? (
+              <Card title="Strengths">
+                <ul className="list">
+                  {sopResult.strengths.map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+
+            {(sopResult.weaknesses || []).length ? (
+              <Card title="Weaknesses">
+                <ul className="list">
+                  {sopResult.weaknesses.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+
+            {(sopResult.improvements || []).length ? (
+              <Card title="Improvements">
+                <ul className="list">
+                  {sopResult.improvements.map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+
+            <details className="details">
+              <summary>SOP Raw JSON</summary>
+              <JsonBlock data={sopResult} />
+            </details>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* ---------- App ---------- */
+export default function App() {
+  const [activeTab, setActiveTab] = useState("visa"); // "visa" | "sop"
+
+  const [policyVersions, setPolicyVersions] = useState([]);
+  const [policyVersion, setPolicyVersion] = useState("");
+
+  const [files, setFiles] = useState({
+    transcript: null,
+    bank_statement: null,
+    english_proficiency_test: null,
+    coe: null,
+  });
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+
+  const [sopFile, setSopFile] = useState(null);
+  const [sopLoading, setSopLoading] = useState(false);
+  const [sopError, setSopError] = useState("");
+  const [sopResult, setSopResult] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const list = await fetchPolicyVersions();
+        setPolicyVersions(list || []);
+        if (list?.length) setPolicyVersion(list[list.length - 1]);
+      } catch (e) {
+        console.warn("Policy versions fetch failed:", e);
       }
+    })();
+  }, []);
 
-      setVisaResult(await response.json());
-    } catch (error) {
-      setVisaError(error.message);
-    } finally {
-      setVisaLoading(false);
+  async function handleAnalyzeVisa() {
+    setError("");
+    setResult(null);
+
+    if (!files.transcript || !files.bank_statement || !files.english_proficiency_test || !files.coe) {
+      setError("Please upload Transcript, Bank Statement, English Test, and CoE.");
+      return;
     }
-  };
-
-  const submitSopReview = async (event) => {
-    event.preventDefault();
-    setSopError('');
-    setSopResult(null);
-    setSopLoading(true);
 
     try {
-      const formData = new FormData();
-      formData.append('sop_document', sopFile);
+      setLoading(true);
+      const data = await submitVisaReview({ files, policyVersion });
+      setResult(data);
+    } catch (e) {
+      setError(e.message || "Visa analysis failed");
+    } finally {
+      setLoading(false);
+    }
+  }
 
-      const response = await fetch(`${API_URL}/api/sop-analyze`, {
-        method: 'POST',
-        body: formData
-      });
+  async function handleAnalyzeSop() {
+    setSopError("");
+    setSopResult(null);
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Failed to analyze SOP');
-      }
+    if (!sopFile) {
+      setSopError("Please upload an SOP first.");
+      return;
+    }
 
-      setSopResult(await response.json());
-    } catch (error) {
-      setSopError(error.message);
+    try {
+      setSopLoading(true);
+      const data = await submitSopAnalyze(sopFile);
+      setSopResult(data);
+    } catch (e) {
+      setSopError(e.message || "SOP analysis failed");
     } finally {
       setSopLoading(false);
     }
-  };
+  }
 
   return (
-    <div className="app-shell">
-      <header className="hero">
-        <h1>AI Visa Reviewer & Risk Analyzer</h1>
-        <p>Upload documents for LLM-only assessment, risk scoring, and applicant detail extraction.</p>
+    <div className="page">
+      <header className="header">
+        <div className="brand">
+          <div className="logo">AV</div>
+          <div>
+            <div className="title">AI Visa Reviewer</div>
+            <div className="subtitle">Australia Student Visa — Document + SOP Evaluation</div>
+          </div>
+        </div>
+
+        <div className="header-right">
+          <a className="link" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">
+            API Docs
+          </a>
+        </div>
       </header>
 
-      <div className="tabs">
+      <div className="tabs container">
         <button
-          type="button"
-          className={activeTab === 'visa' ? 'tab active' : 'tab'}
-          onClick={() => setActiveTab('visa')}
+          className={`tab ${activeTab === "visa" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("visa")}
         >
-          Visa Review
+          Visa Analyzer
         </button>
         <button
-          type="button"
-          className={activeTab === 'sop' ? 'tab active' : 'tab'}
-          onClick={() => setActiveTab('sop')}
+          className={`tab ${activeTab === "sop" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("sop")}
         >
           SOP Analyzer
         </button>
       </div>
 
-      {activeTab === 'visa' && (
-        <section className="panel">
-          <h2>Upload Visa Documents</h2>
-          <p className="hint">Supported formats: PDF, DOCX, TXT</p>
-
-          <form onSubmit={submitVisaReview} className="form-grid">
-            {Object.keys(emptyVisaFiles).map((field) => (
-              <label className="file-card" key={field}>
-                <span>{renderLabel(field)}</span>
-                <input
-                  type="file"
-                  accept={acceptedExtensions}
-                  onChange={(event) => handleVisaFile(field, event.target.files?.[0])}
-                />
-                <small>{visaFiles[field] ? visaFiles[field].name : 'No file selected'}</small>
-              </label>
-            ))}
-
-            <button className="primary" type="submit" disabled={!canSubmitVisa || visaLoading}>
-              {visaLoading ? 'Analyzing Documents...' : 'Analyze Visa Application'}
-            </button>
-          </form>
-
-          {visaError && <p className="error">{visaError}</p>}
-
-          {visaResult && (
-            <div className="result-grid">
-              <div className="result-card">
-                <h3>Overall</h3>
-                <p className="score">{Math.round(visaResult.overall_score)}</p>
-                <p><strong>Risk:</strong> {visaResult.overall_risk}</p>
-                <p>{visaResult.summary}</p>
-              </div>
-
-              <div className="result-card">
-                <h3>Extracted Applicant Profile</h3>
-                <ul className="clean-list">
-                  {Object.entries(visaResult.extracted_profile || {}).map(([key, value]) => (
-                    <li key={key}><strong>{key.replaceAll('_', ' ')}:</strong> {String(value || 'N/A')}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card full-width">
-                <h3>Uploaded Document Details</h3>
-                <ul className="clean-list">
-                  {visaResult.document_overview?.map((doc) => (
-                    <li key={doc.type}>
-                      <strong>{doc.type}</strong>: {doc.filename} ({doc.extension}) • extracted chars: {doc.extracted_chars}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card full-width">
-                <h3>Risk Factors</h3>
-                <ul className="clean-list spaced">
-                  {visaResult.factors?.map((factor) => (
-                    <li key={factor.name}>
-                      <strong>{factor.name}</strong> — Score: {Math.round(factor.score)} | Risk: {factor.risk}
-                      <p>{factor.feedback}</p>
-                      <small>Evidence: {factor.evidence}</small>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card full-width">
-                <h3>Next Actions</h3>
-                <ul className="clean-list">
-                  {visaResult.next_actions?.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {activeTab === 'sop' && (
-        <section className="panel">
-          <h2>Upload SOP</h2>
-          <p className="hint">Upload a single SOP file for dedicated analysis.</p>
-
-          <form onSubmit={submitSopReview} className="form-grid">
-            <label className="file-card">
-              <span>SOP Document</span>
-              <input
-                type="file"
-                accept={acceptedExtensions}
-                onChange={(event) => setSopFile(event.target.files?.[0] || null)}
-              />
-              <small>{sopFile ? sopFile.name : 'No file selected'}</small>
-            </label>
-
-            <button className="primary" type="submit" disabled={!sopFile || sopLoading}>
-              {sopLoading ? 'Analyzing SOP...' : 'Analyze SOP'}
-            </button>
-          </form>
-
-          {sopError && <p className="error">{sopError}</p>}
-
-          {sopResult && (
-            <div className="result-grid">
-              <div className="result-card">
-                <h3>Overall SOP Score</h3>
-                <p className="score">{Math.round(sopResult.overall_score)}</p>
-                <p>{sopResult.summary}</p>
-              </div>
-
-              <div className="result-card">
-                <h3>Source Document</h3>
-                <ul className="clean-list">
-                  <li><strong>File:</strong> {sopResult.source_document?.filename || 'N/A'}</li>
-                  <li><strong>Type:</strong> {sopResult.source_document?.extension || 'N/A'}</li>
-                  <li><strong>Extracted chars:</strong> {sopResult.source_document?.extracted_chars || 0}</li>
-                </ul>
-              </div>
-
-              <div className="result-card full-width">
-                <h3>Dimension Breakdown</h3>
-                <ul className="clean-list spaced">
-                  {sopResult.dimensions?.map((dimension) => (
-                    <li key={dimension.name}>
-                      <strong>{dimension.name}</strong> — Score: {Math.round(dimension.score)}
-                      <p>{dimension.feedback}</p>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card">
-                <h3>Strengths</h3>
-                <ul className="clean-list">
-                  {sopResult.strengths?.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card">
-                <h3>Weaknesses</h3>
-                <ul className="clean-list">
-                  {sopResult.weaknesses?.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="result-card full-width">
-                <h3>Improvements</h3>
-                <ul className="clean-list">
-                  {sopResult.improvements?.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+      <main className="container">
+        {activeTab === "visa" ? (
+          <VisaPage
+            policyVersions={policyVersions}
+            policyVersion={policyVersion}
+            setPolicyVersion={setPolicyVersion}
+            files={files}
+            setFiles={setFiles}
+            loading={loading}
+            error={error}
+            result={result}
+            onAnalyzeVisa={handleAnalyzeVisa}
+          />
+        ) : (
+          <SopPage
+            sopFile={sopFile}
+            setSopFile={setSopFile}
+            sopLoading={sopLoading}
+            sopError={sopError}
+            sopResult={sopResult}
+            onAnalyzeSop={handleAnalyzeSop}
+          />
+        )}
+      </main>
     </div>
   );
 }
-
-export default App;

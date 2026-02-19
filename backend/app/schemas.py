@@ -3,17 +3,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
-class VisaReviewRequest(BaseModel):
-    transcript: str = Field(min_length=1)
-    bank_statement: str = Field(min_length=1)
-    english_proficiency_test: str = Field(min_length=1)
-    coe: str = Field(min_length=1)
-
-
-class SOPAnalyzeRequest(BaseModel):
-    sop_text: str = Field(min_length=1)
-
-
 class RiskFactor(BaseModel):
     name: str
     score: float
@@ -22,14 +11,56 @@ class RiskFactor(BaseModel):
     evidence: str
 
 
+class PolicyRuleResult(BaseModel):
+    rule: str
+    status: Literal["PASS", "WARN", "FAIL", "NA"]
+    details: str | None = None
+    points: float = 0.0
+
+
+class PolicyResult(BaseModel):
+    status: Literal["PASS", "WARN", "FAIL", "NA"]
+    score: float = 0.0
+    failed_rules: list[str] = Field(default_factory=list)
+    breakdown: list[PolicyRuleResult] = Field(default_factory=list)
+
+
+class ConsistencyCheck(BaseModel):
+    check: str
+    status: Literal["PASS", "WARN", "FAIL"]
+    details: str
+
+
+class ScoringBreakdown(BaseModel):
+    llm_score: float
+    policy_score: float
+    consistency_score: float
+    final_score: float
+    weights: dict[str, float]
+
+
 class VisaReviewResponse(BaseModel):
+    # Core info
     extracted_profile: dict[str, Any]
-    document_overview: list[dict[str, Any]] = Field(default_factory=list)
     factors: list[RiskFactor]
+
+    # Final decision
     overall_score: float
     overall_risk: Literal["Low", "Medium", "High"]
     summary: str
-    next_actions: list[str]
+
+    # Actionable structure (added)
+    strengths: list[str]
+    weaknesses: list[str]
+    recommendations: list[str]
+
+    # Support outputs (visible and useful)
+    consistency_checks: list[ConsistencyCheck] = Field(default_factory=list)
+    policy_result: PolicyResult
+    scoring: ScoringBreakdown
+
+    # Optional metadata (safe to show)
+    document_overview: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SOPDimension(BaseModel):

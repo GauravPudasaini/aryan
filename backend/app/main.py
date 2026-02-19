@@ -1,13 +1,9 @@
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from .schemas import (
-    SOPAnalyzeResponse,
-    VisaReviewResponse,
-)
 from .file_parser import parse_document_bytes
+from .schemas import SOPAnalyzeResponse, VisaReviewResponse
 from .services import LLMService
-
 
 app = FastAPI(title="AI Visa Reviewer API", version="1.0.0")
 
@@ -49,33 +45,16 @@ async def visa_review(
             english_proficiency_test=english_parsed.extracted_text,
             coe=coe_parsed.extracted_text,
         )
+
         result["document_overview"] = [
-            {
-                "type": "Transcript",
-                "filename": transcript_parsed.filename,
-                "extension": transcript_parsed.extension,
-                "extracted_chars": transcript_parsed.extracted_chars,
-            },
-            {
-                "type": "Bank Statement",
-                "filename": bank_parsed.filename,
-                "extension": bank_parsed.extension,
-                "extracted_chars": bank_parsed.extracted_chars,
-            },
-            {
-                "type": "English Proficiency Test",
-                "filename": english_parsed.filename,
-                "extension": english_parsed.extension,
-                "extracted_chars": english_parsed.extracted_chars,
-            },
-            {
-                "type": "COE",
-                "filename": coe_parsed.filename,
-                "extension": coe_parsed.extension,
-                "extracted_chars": coe_parsed.extracted_chars,
-            },
+            {"type": "Transcript", "filename": transcript_parsed.filename, "extension": transcript_parsed.extension, "extracted_chars": transcript_parsed.extracted_chars},
+            {"type": "Bank Statement", "filename": bank_parsed.filename, "extension": bank_parsed.extension, "extracted_chars": bank_parsed.extracted_chars},
+            {"type": "English Proficiency Test", "filename": english_parsed.filename, "extension": english_parsed.extension, "extracted_chars": english_parsed.extracted_chars},
+            {"type": "COE", "filename": coe_parsed.filename, "extension": coe_parsed.extension, "extracted_chars": coe_parsed.extracted_chars},
         ]
+
         return VisaReviewResponse(**result)
+
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -93,6 +72,7 @@ async def sop_analyze(sop_document: UploadFile = File(...)) -> SOPAnalyzeRespons
             "extracted_chars": sop_parsed.extracted_chars,
         }
         return SOPAnalyzeResponse(**result)
+
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
