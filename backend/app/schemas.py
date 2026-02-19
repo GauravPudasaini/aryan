@@ -77,3 +77,33 @@ class SOPAnalyzeResponse(BaseModel):
     strengths: list[str]
     weaknesses: list[str]
     improvements: list[str]
+
+
+class VisaChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class VisaChatResponse(BaseModel):
+    answer: str
+
+
+# ---------- SOP Enhancement ----------
+
+class SOPChangeSuggestion(BaseModel):
+    id: str
+    category: str   # "Clarity" | "Tone" | "Structure" | "Conciseness" | "Grammar" | "Opening" | "Closing"
+    original: str   # exact substring from the source SOP
+    suggested: str  # replacement text
+    reason: str     # short explanation
+
+
+class SOPEnhanceResponse(BaseModel):
+    original_text: str              # original SOP text (for frontend preview rebuild)
+    enhanced_full: str              # fully-enhanced version (all suggestions applied)
+    suggestions: list[SOPChangeSuggestion]
+    summary: str                    # one-paragraph summary of what was improved
+
+
+class SOPEnhanceRequest(BaseModel):
+    sop_text: str = Field(min_length=10, max_length=20000)
+    focus: str = Field(default="all")   # "all" | "clarity" | "tone" | "structure" | "conciseness" | "grammar"

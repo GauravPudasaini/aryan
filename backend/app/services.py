@@ -3,7 +3,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from dotenv import load_dotenv
 from openai import AzureOpenAI
@@ -15,8 +15,11 @@ from .prompts import (
     COE_EXTRACT_SYSTEM_PROMPT,
     IELTS_EXTRACT_SYSTEM_PROMPT,
     POLICY_EXTRACT_SYSTEM_PROMPT,
+    SOP_ENHANCE_SYSTEM_PROMPT,
     SOP_SYSTEM_PROMPT,
     TRANSCRIPT_EXTRACT_SYSTEM_PROMPT,
+    VISA_CHAT_SYSTEM_PROMPT,
+    VISA_CHAT_STREAM_SYSTEM_PROMPT,
     VISA_SYSTEM_PROMPT,
 )
 
@@ -65,6 +68,137 @@ class LLMService:
             return json.loads(content)
         except json.JSONDecodeError:
             raise ValueError("Model returned invalid JSON")
+
+    def _chat_stream_text(self, system_prompt: str, user_prompt: str) -> Iterator[str]:
+        stream = self.client.chat.completions.create(
+            model=self.deployment,
+            temperature=0.2,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            stream=True,
+        )
+
+        for event in stream:
+            try:
+                delta = event.choices[0].delta
+                content = getattr(delta, "content", None)
+            except Exception:
+                content = None
+
+            if content:
+                yield str(content)
+
+    @staticmethod
+    def _ensure_quoted_lines(text: str) -> str:
+        raw_lines = [ln.strip() for ln in (text or "").splitlines()]
+        lines = [ln for ln in raw_lines if ln]
+        if not lines:
+            return ""
+
+        quoted_re = re.compile(r'^\s*".*"\s*$')
+        if all(quoted_re.match(ln) for ln in lines):
+            return "\n".join(lines)
+
+        out: list[str] = []
+        for ln in lines:
+            # Remove common bullet/number prefixes
+            ln = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln)
+            # Remove trailing ':' for headings
+            if ln.endswith(":"):
+                ln = ln[:-1].rstrip()
+            out.append(f'"{ln}"')
+        return "\n".join(out)
+
+    def answer_visa_question(self, message: str) -> str:
+        msg = (message or "").strip()
+        if not msg:
+            raise ValueError("Message cannot be empty")
+
+        data = self._chat_json(VISA_CHAT_SYSTEM_PROMPT, msg)
+        answer = data.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Model did not return an answer")
+        return answer.strip()
+
+    def stream_visa_answer(self, message: str) -> Iterator[str]:
+        msg = (message or "").strip()
+        if not msg:
+            raise ValueError("Message cannot be empty")
+        return self._chat_stream_text(VISA_CHAT_STREAM_SYSTEM_PROMPT, msg)
+
+    # ---------- Policy loading ----------
+
+    def _policy_rules_from_json(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Map a structured JSON policy into the flat rule keys used by evaluate_policy()."""
+        rules = data.get("rules") if isinstance(data, dict) else None
+        if not isinstance(rules, dict):
+            rules = data
+
+        english = rules.get("english") if isinstance(rules, dict) else None
+        financial = rules.get("financial") if isinstance(rules, dict) else None
+        academic = rules.get("academic") if isinstance(rules, dict) else None
+
+        out: dict[str, Any] = {}
+
+        if isinstance(english, dict) and "ielts_overall_min" in english:
+            out["min_ielts_overall"] = english.get("ielts_overall_min")
+
+        if isinstance(financial, dict) and "bank_statement_months_min" in financial:
+            out["min_bank_statement_months"] = financial.get("bank_statement_months_min")
+
+        # Optional: only some policies define this
+        if isinstance(financial, dict) and "min_average_bank_balance" in financial:
+            out["min_average_bank_balance"] = financial.get("min_average_bank_balance")
+
+        if isinstance(academic, dict) and "gpa_min_recommended" in academic:
+            out["min_gpa"] = academic.get("gpa_min_recommended")
+
+        return out
+
+    def _find_policy_json_path(self, policy_version: str) -> Path | None:
+        base = getattr(self.policy_store, "base_dir", None)
+        if not isinstance(base, Path) or not base.exists():
+            return None
+
+        # Fast path: user selected a filename
+        direct = base / policy_version
+        if direct.exists() and direct.suffix.lower() == ".json":
+            return direct
+
+        # Otherwise match by file stem or policy_version inside JSON
+        for p in sorted(base.glob("*.json")):
+            if p.stem == policy_version:
+                return p
+            try:
+                data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(data, dict) and str(data.get("policy_version") or "") == policy_version:
+                    return p
+            except Exception:
+                continue
+
+        return None
+
+    def _load_policy_rules(self, policy_version: str | None) -> tuple[dict[str, Any], str]:
+        """Returns (rules, source_label)."""
+        pv = (policy_version or "").strip()
+
+        # If the UI selected a JSON policy version, use it.
+        if pv and pv != "current_policy.txt":
+            path = self._find_policy_json_path(pv)
+            if path is None:
+                return {}, "none"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+                flat = self._policy_rules_from_json(data if isinstance(data, dict) else {})
+                return flat, path.name
+            except Exception:
+                return {}, path.name
+
+        # Otherwise fall back to current_policy.txt -> LLM extraction -> cache
+        pol = self.policy_store.get_rules(self.extract_policy_rules)
+        return pol.rules or {}, pol.source
 
     # ---------- Helpers (non-LLM logic) ----------
 
@@ -283,6 +417,7 @@ class LLMService:
         bank_statement: str,
         english_proficiency_test: str,
         coe: str,
+        policy_version: str | None = None,
     ) -> dict[str, Any]:
         # 1) LLM visa reasoning (soft assessment)
         user_prompt = f"""
@@ -352,9 +487,8 @@ Analyze these visa-related documents and return the required JSON.
         checks = self._build_consistency_checks(facts, profile)
         consistency_score = float(self._consistency_score(checks))
 
-        # 4) Load + extract policy rules automatically from file (developer-managed)
-        pol = self.policy_store.get_rules(self.extract_policy_rules)
-        rules = pol.rules or {}
+        # 4) Load policy rules (selected version if provided)
+        rules, _policy_source = self._load_policy_rules(policy_version)
 
         # 5) Evaluate policy compliance -> policy_score
         policy_eval = evaluate_policy(rules, facts, checks)
@@ -405,3 +539,19 @@ Analyze this Statement of Purpose and return the required JSON.
 {sop_text}
 """.strip()
         return self._chat_json(SOP_SYSTEM_PROMPT, user_prompt)
+
+    def enhance_sop(self, sop_text: str, focus: str = "all") -> dict[str, Any]:
+        user_prompt = f"""
+Focus area: {focus}
+
+[SOP]
+{sop_text}
+""".strip()
+        result = self._chat_json(SOP_ENHANCE_SYSTEM_PROMPT, user_prompt)
+        # Ensure suggestions have unique ids
+        for i, s in enumerate(result.get("suggestions", [])):
+            if not s.get("id"):
+                s["id"] = f"s{i + 1}"
+        # Always include the original text so the frontend can rebuild the preview
+        result["original_text"] = sop_text
+        return result

@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { fetchPolicyVersions, submitVisaReview, submitSopAnalyze } from "./api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchPolicyVersions, submitVisaReview, submitSopAnalyze, submitSopEnhance, visaChatStream } from "./api";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import "./styles.css";
 
 /* ---------- UI helpers ---------- */
@@ -16,6 +18,195 @@ function Card({ title, right, children }) {
       </div>
       <div className="card-body">{children}</div>
     </div>
+  );
+}
+
+function normalizeAssistantOutput(text) {
+  if (typeof text !== "string") return text;
+
+  return text
+    // ── per-line passes (don't touch newlines) ──────────────────────────────
+    .split("\n")
+    .map((line) =>
+      line
+        // collapse 2+ spaces down to one
+        .replace(/ {2,}/g, " ")
+        // fix spaced bold/italic markers: ** word ** → **word**  |  _ word _ → _word_
+        .replace(/\*\*\s+([^*]+?)\s+\*\*/g, "**$1**")
+        .replace(/_\s+([^_]+?)\s+_/g, "_$1_")
+        // fix numbered list markers with a rogue space:  "1 ." → "1."
+        .replace(/^(\s*)(\d+)\s+\.\s+/g, "$1$2. ")
+        // fix list hyphens with extra leading space:  "  -  item" → "- item"
+        .replace(/^(\s*)- {2,}/g, "$1- ")
+        // trim trailing space
+        .trimEnd()
+    )
+    .join("\n")
+    // ── whole-string artifact fixes ─────────────────────────────────────────
+    .replace(/\bCo\s+E\b/g, "CoE")
+    .replace(/\bIm\s+mi\b/g, "Immi")
+    .replace(/\bOver\s+se\s+as\b/g, "Overseas");
+}
+
+function VisaChatWidget() {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState([
+    {
+      id: "seed",
+      role: "assistant",
+      content:
+        "Ask me anything about the Australian Student Visa (Subclass 500). What do you want to know?",
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const abortRef = useRef(null);
+  const inputRef = useRef(null);
+
+  const listRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [open, messages]);
+
+  useEffect(() => {
+    if (!open) return;
+    // focus after the panel is painted
+    const t = setTimeout(() => inputRef.current?.focus?.(), 0);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  function closeChat() {
+    try {
+      abortRef.current?.abort?.();
+    } catch {
+      // ignore
+    }
+    setSending(false);
+    setOpen(false);
+  }
+
+  async function onSend(e) {
+    e?.preventDefault?.();
+    const text = input.trim();
+    if (!text || sending) return;
+
+    setInput("");
+    const assistantId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+    // Abort any in-flight stream
+    try {
+      abortRef.current?.abort?.();
+    } catch {
+      // ignore
+    }
+    abortRef.current = new AbortController();
+
+    setMessages((prev) => [
+      ...prev,
+      { id: `${assistantId}-user`, role: "user", content: text },
+      { id: assistantId, role: "assistant", content: "Thinking…", type: "thinking" },
+    ]);
+    try {
+      setSending(true);
+      await visaChatStream(text, {
+        signal: abortRef.current.signal,
+        onDelta: (delta) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: m.content === "Thinking…" ? delta : (m.content || "") + delta,
+                    type: m.type === "thinking" ? undefined : m.type,
+                  }
+                : m
+            )
+          );
+        },
+      });
+    } catch (err) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                content: err?.message || "Sorry — I couldn't answer that right now.",
+                type: "error",
+              }
+            : m
+        )
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <>
+      {open ? (
+        <div className="chat-panel" role="dialog" aria-label="Australian student visa chat">
+          <div className="chat-header">
+            <div className="chat-title">Student Visa Chat</div>
+            <button className="chat-close" onClick={closeChat} aria-label="Close chat">
+              ×
+            </button>
+          </div>
+
+          <div className="chat-messages" ref={listRef}>
+            {messages.map((m, idx) => (
+              <div
+                key={m.id || idx}
+                className={`chat-row ${m.role === "user" ? "chat-row-user" : "chat-row-assistant"}`}
+              >
+                <div
+                  className={`chat-bubble ${
+                    m.role === "user" ? "chat-bubble-user" : "chat-bubble-assistant"
+                  } ${m.type === "error" ? "chat-bubble-error" : ""} ${
+                    m.type === "thinking" ? "chat-bubble-thinking" : ""
+                  }`}
+                >
+                  {m.role === "assistant" ? (
+                    <div className="md">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {normalizeAssistantOutput(m.content)}
+                      </ReactMarkdown>
+                    </div>
+                  ) : (
+                    m.content
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <form className="chat-inputRow" onSubmit={onSend}>
+            <input
+              className="chat-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Type your question…"
+              disabled={sending}
+              ref={inputRef}
+            />
+            <button className="chat-send" type="submit" disabled={!input.trim() || sending}>
+              Send
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      <button
+        className="chat-fab"
+        onClick={() => (open ? closeChat() : setOpen(true))}
+        aria-label={open ? "Close student visa chat" : "Open student visa chat"}
+      >
+        {open ? "×" : "Chat"}
+      </button>
+    </>
   );
 }
 
@@ -65,12 +256,344 @@ function FileField({ label, onChange, optional }) {
   );
 }
 
+const CAT_ICONS = {
+  Clarity: "🔍", Tone: "🎵", Structure: "🏗️",
+  Conciseness: "✂️", Grammar: "📝", Opening: "🚀", Closing: "🏁",
+};
+
+function DropzoneField({ label, file, onChange }) {
+  const [dragOver, setDragOver] = useState(false);
+  const inputRef = useRef(null);
+
+  function onDrop(e) {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files?.[0];
+    if (f) onChange(f);
+  }
+
+  return (
+    <div
+      className={`dropzone${dragOver ? " dropzone-active" : ""}${file ? " dropzone-has-file" : ""}`}
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={onDrop}
+      onClick={() => inputRef.current?.click()}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => e.key === "Enter" && inputRef.current?.click()}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".pdf,.png,.jpg,.jpeg,.txt,.doc,.docx"
+        onChange={(e) => { onChange(e.target.files?.[0] || null); }}
+        style={{ display: "none" }}
+      />
+      <div className="dropzone-icon">{file ? "📄" : "📁"}</div>
+      {file ? (
+        <>
+          <div className="dropzone-label">{file.name}</div>
+          <div className="dropzone-sub">
+            {(file.size / 1024).toFixed(1)} KB · Click to change
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="dropzone-label">Drop your {label} here</div>
+          <div className="dropzone-sub">or click to browse · PDF, DOCX, TXT</div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Progress({ value }) {
   const v = Math.max(0, Math.min(100, Number(value || 0)));
   return (
     <div className="progress">
       <div className="progress-bar" style={{ width: `${v}%` }} />
     </div>
+  );
+}
+
+/* ---------- SOP Enhancer helpers ---------- */
+
+const FOCUS_OPTIONS = [
+  { value: "all",         label: "All Improvements" },
+  { value: "clarity",     label: "Clarity" },
+  { value: "tone",        label: "Tone" },
+  { value: "structure",   label: "Structure" },
+  { value: "conciseness", label: "Concise" },
+  { value: "grammar",     label: "Grammar" },
+];
+
+const CATEGORY_BADGE = {
+  Clarity: "ok", Tone: "warn", Structure: "neutral",
+  Conciseness: "bad", Grammar: "neutral", Opening: "ok", Closing: "warn",
+};
+
+/**
+ * Build a preview by starting from enhanced_full and reverting dismissed suggestions.
+ * Works by finding the `suggested` substring and replacing it back with `original`.
+ */
+function buildPreviewText(enhancedFull, suggestions, dismissed) {
+  if (!enhancedFull) return "";
+  let text = enhancedFull;
+  // Apply reverts from the end of the text to preserve earlier indices
+  const reverts = [...suggestions]
+    .filter(s => dismissed.has(s.id))
+    .map(s => ({ ...s, idx: text.indexOf(s.suggested) }))
+    .filter(s => s.idx >= 0)
+    .sort((a, b) => b.idx - a.idx);
+  for (const s of reverts) {
+    text = text.slice(0, s.idx) + s.original + text.slice(s.idx + s.suggested.length);
+  }
+  return text;
+}
+
+function DiffCard({ s, state, onAccept, onDismiss }) {
+  const icon = CAT_ICONS[s.category] || "💡";
+  return (
+    <div className={`diff-card diff-card-${state} diff-card-cat-${s.category}`}>
+      <div className="diff-card-header">
+        <span className="diff-cat-icon">{icon}</span>
+        <Badge type={CATEGORY_BADGE[s.category] || "neutral"}>{s.category}</Badge>
+        <span className="diff-reason">{s.reason}</span>
+        <div className="diff-actions">
+          {state === "pending" && (
+            <>
+              <button className="diff-btn diff-accept" onClick={onAccept} title="Accept this suggestion">
+                <span>✓</span> Accept
+              </button>
+              <button className="diff-btn diff-dismiss" onClick={onDismiss} title="Dismiss this suggestion">
+                <span>✕</span> Dismiss
+              </button>
+            </>
+          )}
+          {state === "accepted" && (
+            <span className="diff-tag diff-tag-accepted" onClick={onDismiss} title="Click to undo">
+              ✓ Accepted
+            </span>
+          )}
+          {state === "dismissed" && (
+            <span className="diff-tag diff-tag-dismissed" onClick={onAccept} title="Click to restore">
+              ✕ Dismissed
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="diff-body">
+        <div className="diff-old">
+          <span className="diff-label"><span className="diff-label-dot diff-dot-old" />Before</span>
+          <p className="diff-text">{s.original}</p>
+        </div>
+        <div className="diff-arrow">→</div>
+        <div className="diff-new">
+          <span className="diff-label"><span className="diff-label-dot diff-dot-new" />After</span>
+          <p className="diff-text">{s.suggested}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SuggestionsOverlay({
+  result, accepted, dismissed,
+  onAccept, onDismiss, onAcceptAll, onDismissAll,
+  onClose,
+}) {
+  const total    = result?.suggestions?.length ?? 0;
+  const accCount = accepted.size;
+  const disCount = dismissed.size;
+  const pending  = total - accCount - disCount;
+  const accPct   = total ? Math.round((accCount / total) * 100) : 0;
+  const disPct   = total ? Math.round((disCount / total) * 100) : 0;
+
+  // Close on Escape key
+  useEffect(() => {
+    function onKey(e) { if (e.key === "Escape") onClose(); }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  // Prevent body scroll while open
+  useEffect(() => {
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = ""; };
+  }, []);
+
+  return (
+    <div className="overlay-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="overlay-panel" role="dialog" aria-modal="true" aria-label="Suggestions">
+
+        {/* Header */}
+        <div className="overlay-header">
+          <div>
+            <div className="overlay-title">Suggestions</div>
+            <div className="overlay-chips">
+              <span className="overlay-chip overlay-chip-neutral">{total} Total</span>
+              <span className="overlay-chip overlay-chip-ok">{accCount} Accepted</span>
+              {pending > 0 && <span className="overlay-chip overlay-chip-warn">{pending} Pending</span>}
+              {disCount > 0 && <span className="overlay-chip overlay-chip-bad">{disCount} Dismissed</span>}
+            </div>
+          </div>
+          <button className="overlay-close" onClick={onClose} aria-label="Close">×</button>
+        </div>
+
+        {/* Progress bar */}
+        <div className="overlay-progress-track">
+          <div className="enh-progress-accepted" style={{ width: `${accPct}%` }} />
+          <div className="enh-progress-dismissed" style={{ left: `${accPct}%`, width: `${disPct}%` }} />
+        </div>
+
+        {/* Summary */}
+        <div className="overlay-summary">{result.summary}</div>
+
+        {/* Bulk actions */}
+        <div className="overlay-bulk">
+          <button className="overlay-bulk-btn overlay-bulk-accept" onClick={onAcceptAll}>✓ Accept all</button>
+          <button className="overlay-bulk-btn overlay-bulk-dismiss" onClick={onDismissAll}>✕ Dismiss all</button>
+        </div>
+
+        {/* Scrollable diff list */}
+        <div className="overlay-body">
+          <div className="diff-list">
+            {result.suggestions.map(s => (
+              <DiffCard
+                key={s.id} s={s}
+                state={accepted.has(s.id) ? "accepted" : dismissed.has(s.id) ? "dismissed" : "pending"}
+                onAccept={() => onAccept(s.id)}
+                onDismiss={() => onDismiss(s.id)}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SopEnhancePage({
+  sopFile, setSopFile,
+  focus, setFocus,
+  loading, error, result,
+  accepted, dismissed,
+  onAccept, onDismiss, onAcceptAll, onDismissAll,
+  onEnhance,
+}) {
+  const [showOverlay, setShowOverlay] = useState(false);
+
+  const previewText = result
+    ? buildPreviewText(result.enhanced_full, result.suggestions, dismissed)
+    : "";
+
+  const wordCount = previewText
+    ? previewText.trim().split(/\s+/).filter(Boolean).length
+    : 0;
+
+  function exportTxt() {
+    const blob = new Blob([previewText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "enhanced_sop.txt"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const total    = result?.suggestions?.length ?? 0;
+  const accCount = accepted.size;
+  const disCount = dismissed.size;
+  const pending  = total - accCount - disCount;
+  const accPct   = total ? Math.round((accCount / total) * 100) : 0;
+
+  return (
+    <>
+      <div className={result ? "enh-root-2col" : "enh-root-single"}>
+
+        {/* ── Left: form card ────────────────────────── */}
+        <Card title="SOP Enhancer">
+          <div className="form">
+            <DropzoneField label="SOP document" file={sopFile} onChange={setSopFile} />
+
+            <div className="focus-section">
+              <div className="focus-section-label">Enhancement Focus</div>
+              <div className="focus-pills">
+                {FOCUS_OPTIONS.map(opt => (
+                  <button
+                    key={opt.value}
+                    className={`focus-pill${focus === opt.value ? " focus-pill-active" : ""}`}
+                    onClick={() => setFocus(opt.value)}
+                  >{opt.label}</button>
+                ))}
+              </div>
+            </div>
+
+            <button className="btn btn-enhance" onClick={onEnhance} disabled={!sopFile || loading}>
+              {loading ? (
+                <span className="btn-loading">
+                  <span className="btn-spinner" /> Enhancing…
+                </span>
+              ) : "✨ Enhance with AI"}
+            </button>
+            {error ? <div className="error">{error}</div> : null}
+
+            {/* Suggestions trigger banner */}
+            {result && (
+              <div className="enh-suggestion-banner">
+                <div className="enh-banner-left">
+                  <div className="enh-banner-progress-track">
+                    <div className="enh-progress-accepted" style={{ width: `${accPct}%` }} />
+                  </div>
+                  <div className="enh-banner-info">
+                    <span className="enh-banner-stat enh-banner-stat-ok">{accCount} accepted</span>
+                    {pending > 0 && <span className="enh-banner-stat enh-banner-stat-warn">{pending} pending</span>}
+                    {disCount > 0 && <span className="enh-banner-stat enh-banner-stat-bad">{disCount} dismissed</span>}
+                  </div>
+                </div>
+                <button
+                  className="enh-review-btn"
+                  onClick={() => setShowOverlay(true)}
+                >
+                  Review {total} suggestions →
+                </button>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        {/* ── Right: live preview ─────────────────────── */}
+        {result && (
+          <Card
+            title="Live Preview"
+            right={
+              <button className="export-btn" onClick={exportTxt}>↓ Export .txt</button>
+            }
+          >
+            <p className="enh-preview-hint">
+              {disCount > 0
+                ? `Showing version with ${disCount} suggestion(s) reverted — click to restore in the suggestions panel.`
+                : "Showing fully enhanced version — open suggestions to review changes."}
+            </p>
+            <pre className="enh-preview">{previewText}</pre>
+            <div className="enh-wordcount">{wordCount.toLocaleString()} words</div>
+          </Card>
+        )}
+      </div>
+
+      {/* ── Suggestions overlay ──────────────────────── */}
+      {showOverlay && result && (
+        <SuggestionsOverlay
+          result={result}
+          accepted={accepted}
+          dismissed={dismissed}
+          onAccept={onAccept}
+          onDismiss={onDismiss}
+          onAcceptAll={onAcceptAll}
+          onDismissAll={onDismissAll}
+          onClose={() => setShowOverlay(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -158,25 +681,45 @@ function VisaPage({
           <div className="results">
             <Card title="Summary">
               <p className="p">{result.summary}</p>
-              {Array.isArray(result.next_actions) && result.next_actions.length ? (
+              {Array.isArray(result.recommendations) && result.recommendations.length ? (
                 <ul className="list">
-                  {result.next_actions.map((x, i) => (
+                  {result.recommendations.map((x, i) => (
                     <li key={i}>{x}</li>
                   ))}
                 </ul>
               ) : null}
             </Card>
 
+            {Array.isArray(result.strengths) && result.strengths.length ? (
+              <Card title="Strengths">
+                <ul className="list">
+                  {result.strengths.map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+
+            {Array.isArray(result.weaknesses) && result.weaknesses.length ? (
+              <Card title="Weaknesses">
+                <ul className="list">
+                  {result.weaknesses.map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                </ul>
+              </Card>
+            ) : null}
+
             <div className="row2">
               <Card
                 title="Rule Score"
-                right={<span className="score">{Math.round(result.rule_score ?? 0)} / 100</span>}
+                right={<span className="score">{Math.round(result.policy_result?.score ?? 0)} / 100</span>}
               >
-                <Progress value={result.rule_score ?? 0} />
+                <Progress value={result.policy_result?.score ?? 0} />
                 <div className="mini">
-                  {(result.rule_score_breakdown || []).map((it, idx) => (
+                  {(result.policy_result?.breakdown || []).map((it, idx) => (
                     <div className="mini-row" key={idx}>
-                      <Badge type={statusBadgeType(it.result)}>{it.result}</Badge>
+                      <Badge type={statusBadgeType(it.status)}>{it.status}</Badge>
                       <div className="mini-text">
                         <div className="mini-title">{it.rule}</div>
                         {it.details ? <div className="mini-sub">{it.details}</div> : null}
@@ -203,8 +746,8 @@ function VisaPage({
             </div>
 
             <details className="details">
-              <summary>Extracted Facts (for transparency)</summary>
-              <JsonBlock data={result.extracted_facts || {}} />
+              <summary>Debug JSON (for transparency)</summary>
+              <JsonBlock data={result || {}} />
             </details>
           </div>
         )}
@@ -324,6 +867,15 @@ export default function App() {
   const [sopError, setSopError] = useState("");
   const [sopResult, setSopResult] = useState(null);
 
+  /* ---- SOP Enhancer state ---- */
+  const [sopEnhFile, setSopEnhFile]       = useState(null);
+  const [enhFocus,   setEnhFocus]         = useState("all");
+  const [enhLoading, setEnhLoading]       = useState(false);
+  const [enhError,   setEnhError]         = useState("");
+  const [enhResult,  setEnhResult]        = useState(null);
+  const [enhAccepted, setEnhAccepted]     = useState(new Set());
+  const [enhDismissed, setEnhDismissed]   = useState(new Set());
+
   useEffect(() => {
     (async () => {
       try {
@@ -376,6 +928,48 @@ export default function App() {
     }
   }
 
+  async function handleEnhanceSop() {
+    setEnhError("");
+    setEnhResult(null);
+    setEnhAccepted(new Set());
+    setEnhDismissed(new Set());
+
+    if (!sopEnhFile) {
+      setEnhError("Please upload an SOP first.");
+      return;
+    }
+    try {
+      setEnhLoading(true);
+      const data = await submitSopEnhance(sopEnhFile, enhFocus);
+      setEnhResult(data);
+      // Default: all suggestions accepted
+      setEnhAccepted(new Set(data.suggestions.map(s => s.id)));
+    } catch (e) {
+      setEnhError(e.message || "SOP enhancement failed");
+    } finally {
+      setEnhLoading(false);
+    }
+  }
+
+  function handleEnhAccept(id) {
+    setEnhAccepted(prev => new Set([...prev, id]));
+    setEnhDismissed(prev => { const s = new Set(prev); s.delete(id); return s; });
+  }
+  function handleEnhDismiss(id) {
+    setEnhDismissed(prev => new Set([...prev, id]));
+    setEnhAccepted(prev => { const s = new Set(prev); s.delete(id); return s; });
+  }
+  function handleEnhAcceptAll() {
+    if (!enhResult) return;
+    setEnhAccepted(new Set(enhResult.suggestions.map(s => s.id)));
+    setEnhDismissed(new Set());
+  }
+  function handleEnhDismissAll() {
+    if (!enhResult) return;
+    setEnhDismissed(new Set(enhResult.suggestions.map(s => s.id)));
+    setEnhAccepted(new Set());
+  }
+
   return (
     <div className="page">
       <header className="header">
@@ -407,6 +1001,12 @@ export default function App() {
         >
           SOP Analyzer
         </button>
+        <button
+          className={`tab ${activeTab === "enhance" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("enhance")}
+        >
+          SOP Enhancer
+        </button>
       </div>
 
       <main className="container">
@@ -422,7 +1022,7 @@ export default function App() {
             result={result}
             onAnalyzeVisa={handleAnalyzeVisa}
           />
-        ) : (
+        ) : activeTab === "sop" ? (
           <SopPage
             sopFile={sopFile}
             setSopFile={setSopFile}
@@ -431,8 +1031,26 @@ export default function App() {
             sopResult={sopResult}
             onAnalyzeSop={handleAnalyzeSop}
           />
+        ) : (
+          <SopEnhancePage
+            sopFile={sopEnhFile}
+            setSopFile={setSopEnhFile}
+            focus={enhFocus}
+            setFocus={setEnhFocus}
+            loading={enhLoading}
+            error={enhError}
+            result={enhResult}
+            accepted={enhAccepted}
+            dismissed={enhDismissed}
+            onAccept={handleEnhAccept}
+            onDismiss={handleEnhDismiss}
+            onAcceptAll={handleEnhAcceptAll}
+            onDismissAll={handleEnhDismissAll}
+            onEnhance={handleEnhanceSop}
+          />
         )}
       </main>
+      <VisaChatWidget />
     </div>
   );
 }
