@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchPolicyVersions, submitVisaReview, submitSopAnalyze, submitSopEnhance, visaChatStream } from "./api";
+import { submitVisaReview, submitSopAnalyze, submitSopEnhance, visaChatStream } from "./api";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./styles.css";
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
 
 /* ---------- UI helpers ---------- */
 function Badge({ type, children }) {
@@ -18,6 +22,33 @@ function Card({ title, right, children }) {
       </div>
       <div className="card-body">{children}</div>
     </div>
+  );
+}
+
+function KpiPill({ label, value, tone = "brand" }) {
+  return (
+    <div className={`kpi-pill kpi-pill-${tone}`}>
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value">{value}</div>
+    </div>
+  );
+}
+
+function ThemeToggle({ theme, setTheme }) {
+  const isDark = theme !== "light";
+  return (
+    <button
+      className="theme-toggle"
+      onClick={() => setTheme(isDark ? "light" : "dark")}
+      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      title={isDark ? "Light mode" : "Dark mode"}
+      type="button"
+    >
+      <span className="theme-toggle-icon" aria-hidden="true">
+        {isDark ? "☾" : "☀"}
+      </span>
+      <span className="theme-toggle-text">{isDark ? "Dark" : "Light"}</span>
+    </button>
   );
 }
 
@@ -62,15 +93,41 @@ function VisaChatWidget() {
   const [sending, setSending] = useState(false);
   const abortRef = useRef(null);
   const inputRef = useRef(null);
-
   const listRef = useRef(null);
+  const stickToBottomRef = useRef(true);
+
+  function scrollToBottom() {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function isNearBottom(el, thresholdPx = 64) {
+    if (!el) return true;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    return remaining <= thresholdPx;
+  }
 
   useEffect(() => {
     if (!open) return;
     const el = listRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    if (stickToBottomRef.current) scrollToBottom();
   }, [open, messages]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current;
+    if (!el) return;
+
+    const onScroll = () => {
+      stickToBottomRef.current = isNearBottom(el);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    // Initialize stickiness based on current position
+    stickToBottomRef.current = isNearBottom(el);
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +135,28 @@ function VisaChatWidget() {
     const t = setTimeout(() => inputRef.current?.focus?.(), 0);
     return () => clearTimeout(t);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") closeChat();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = inputRef.current;
+    if (!el) return;
+    // Auto-resize textarea to fit content (up to a cap via CSS).
+    try {
+      el.style.height = "0px";
+      el.style.height = `${el.scrollHeight}px`;
+    } catch {
+      // ignore
+    }
+  }, [open, input]);
 
   function closeChat() {
     try {
@@ -96,6 +175,9 @@ function VisaChatWidget() {
 
     setInput("");
     const assistantId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+    // User explicitly sent a new message; keep the view pinned.
+    stickToBottomRef.current = true;
 
     // Abort any in-flight stream
     try {
@@ -156,7 +238,7 @@ function VisaChatWidget() {
             </button>
           </div>
 
-          <div className="chat-messages" ref={listRef}>
+          <div className="chat-messages" ref={listRef} aria-live="polite" aria-relevant="additions text">
             {messages.map((m, idx) => (
               <div
                 key={m.id || idx}
@@ -184,13 +266,20 @@ function VisaChatWidget() {
           </div>
 
           <form className="chat-inputRow" onSubmit={onSend}>
-            <input
-              className="chat-input"
+            <textarea
+              className="chat-input chat-textarea"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Type your question…"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  onSend(e);
+                }
+              }}
+              placeholder="Type your question… (Enter to send, Shift+Enter for a new line)"
               disabled={sending}
               ref={inputRef}
+              rows={1}
             />
             <button className="chat-send" type="submit" disabled={!input.trim() || sending}>
               Send
@@ -249,7 +338,7 @@ function FileField({ label, onChange, optional }) {
       <input
         className="file"
         type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.txt,.doc,.docx"
+        accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt,.doc,.docx"
         onChange={(e) => onChange(e.target.files?.[0] || null)}
       />
     </div>
@@ -286,7 +375,7 @@ function DropzoneField({ label, file, onChange }) {
       <input
         ref={inputRef}
         type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.txt,.doc,.docx"
+        accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt,.doc,.docx"
         onChange={(e) => { onChange(e.target.files?.[0] || null); }}
         style={{ display: "none" }}
       />
@@ -301,7 +390,7 @@ function DropzoneField({ label, file, onChange }) {
       ) : (
         <>
           <div className="dropzone-label">Drop your {label} here</div>
-          <div className="dropzone-sub">or click to browse · PDF, DOCX, TXT</div>
+          <div className="dropzone-sub">or click to browse · PDF, DOCX, TXT, PNG, JPG</div>
         </>
       )}
     </div>
@@ -599,9 +688,6 @@ function SopEnhancePage({
 
 /* ---------- Pages ---------- */
 function VisaPage({
-  policyVersions,
-  policyVersion,
-  setPolicyVersion,
   files,
   setFiles,
   loading,
@@ -622,37 +708,28 @@ function VisaPage({
   function onFileChange(key, file) {
     setFiles((prev) => ({ ...prev, [key]: file }));
   }
-  console.log(result)
+
+  const approvalProbability = result?.overall_score != null
+    ? clamp(Math.round(Number(result.overall_score) || 0), 0, 100)
+    : null;
+
   return (
     <div className="grid">
-      <Card
-        title="Visa Analyzer"
-        right={
-          <div className="policy-row">
-            <label className="label">Policy</label>
-            <select
-              className="select"
-              value={policyVersion}
-              onChange={(e) => setPolicyVersion(e.target.value)}
-            >
-              {policyVersions.length ? (
-                policyVersions.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))
-              ) : (
-                <option value="">(no policies found)</option>
-              )}
-            </select>
-          </div>
-        }
-      >
+      <Card title="Visa Analyzer">
         <div className="form">
           <FileField label="Transcript" onChange={(f) => onFileChange("transcript", f)} />
           <FileField label="Bank Statement" onChange={(f) => onFileChange("bank_statement", f)} />
           <FileField label="English Test" onChange={(f) => onFileChange("english_proficiency_test", f)} />
           <FileField label="CoE" onChange={(f) => onFileChange("coe", f)} />
+
+          <div style={{ borderTop: "1px solid var(--border)", marginTop: "0.5rem", paddingTop: "0.75rem" }}>
+            <div style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.5rem" }}>
+              Government Documents (optional)
+            </div>
+            <FileField label="Passport" onChange={(f) => onFileChange("passport", f)} optional />
+            <FileField label="Citizenship / National ID" onChange={(f) => onFileChange("citizenship", f)} optional />
+          </div>
+
           <button className="btn" onClick={onAnalyzeVisa} disabled={!canSubmitVisa}>
             {loading ? "Analyzing..." : "Analyze Visa File Set"}
           </button>
@@ -665,6 +742,19 @@ function VisaPage({
         right={
           result ? (
             <div className="result-top">
+              <KpiPill
+                label="Approval prob. (est.)"
+                value={approvalProbability == null ? "—" : `${approvalProbability}%`}
+                tone={
+                  approvalProbability == null
+                    ? "brand"
+                    : approvalProbability >= 75
+                      ? "ok"
+                      : approvalProbability >= 55
+                        ? "warn"
+                        : "bad"
+                }
+              />
               <Badge type={riskBadgeType(result.overall_risk)}>{result.overall_risk}</Badge>
               <span className="score">{Math.round(result.overall_score)} / 100</span>
             </div>
@@ -712,13 +802,11 @@ function VisaPage({
             <div className="row2">
               <Card
                 title="Rule Score"
-                right={<span className="score">{Math.round(result.policy_result?.score ?? 0)} / 100</span>}
+                right={<span className="score">{Math.round(result.rules_result?.score ?? 0)} / 100</span>}
               >
-                <Progress value={result.policy_result?.score ?? 0} />
+                <Progress value={result.rules_result?.score ?? 0} />
                 <div className="mini">
-                  {console.log(result.policy_result.breakdown)}
-                  {/* yo bhag ho */}
-                  {(result.policy_result?.breakdown || []).map((it, idx) => (
+                  {(result.rules_result?.breakdown || []).map((it, idx) => (
                     <div className="mini-row" key={idx}>
                       <Badge type={statusBadgeType(it.status)}>{it.status}</Badge>
                       <div className="mini-text">
@@ -745,6 +833,25 @@ function VisaPage({
                 </div>
               </Card>
             </div>
+
+            {/* Government document details */}
+            {(result.document_overview || []).some(d => ["Passport", "Citizenship / Identity Document"].includes(d.type)) && (
+              <Card title="Government Documents">
+                <div className="mini">
+                  {(result.document_overview || [])
+                    .filter(d => ["Passport", "Citizenship / Identity Document"].includes(d.type))
+                    .map((d, idx) => (
+                      <div className="mini-row" key={idx}>
+                        <Badge type="ok">{d.type === "Passport" ? "🛂" : "🪪"}</Badge>
+                        <div className="mini-text">
+                          <div className="mini-title">{d.type}</div>
+                          <div className="mini-sub">{d.filename} &middot; {d.extracted_chars} chars extracted</div>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </Card>
+            )}
 
             <details className="details">
               <summary>Debug JSON (for transparency)</summary>
@@ -849,14 +956,21 @@ function SopPage({ sopFile, setSopFile, sopLoading, sopError, sopResult, onAnaly
 export default function App() {
   const [activeTab, setActiveTab] = useState("visa"); // "visa" | "sop"
 
-  const [policyVersions, setPolicyVersions] = useState([]);
-  const [policyVersion, setPolicyVersion] = useState("");
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("aryan-theme") || "dark";
+    } catch {
+      return "dark";
+    }
+  });
 
   const [files, setFiles] = useState({
     transcript: null,
     bank_statement: null,
     english_proficiency_test: null,
     coe: null,
+    passport: null,
+    citizenship: null,
   });
 
   const [loading, setLoading] = useState(false);
@@ -878,16 +992,18 @@ export default function App() {
   const [enhDismissed, setEnhDismissed]   = useState(new Set());
 
   useEffect(() => {
-    (async () => {
-      try {
-        const list = await fetchPolicyVersions();
-        setPolicyVersions(list || []);
-        if (list?.length) setPolicyVersion(list[list.length - 1]);
-      } catch (e) {
-        console.warn("Policy versions fetch failed:", e);
-      }
-    })();
+    // no-op: policy loading removed
   }, []);
+
+  useEffect(() => {
+    try {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme === "light" ? "light" : "dark";
+      localStorage.setItem("aryan-theme", theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   async function handleAnalyzeVisa() {
     setError("");
@@ -900,7 +1016,7 @@ export default function App() {
 
     try {
       setLoading(true);
-      const data = await submitVisaReview({ files, policyVersion });
+      const data = await submitVisaReview({ files });
       setResult(data);
     } catch (e) {
       setError(e.message || "Visa analysis failed");
@@ -977,12 +1093,13 @@ export default function App() {
         <div className="brand">
           <div className="logo">AV</div>
           <div>
-            <div className="title">AI Visa Reviewer</div>
+            <div className="title">Australia Visa Reviewer</div>
             <div className="subtitle">Australia Student Visa — Document + SOP Evaluation</div>
           </div>
         </div>
 
         <div className="header-right">
+          <ThemeToggle theme={theme} setTheme={setTheme} />
           <a className="link" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">
             API Docs
           </a>
@@ -1013,9 +1130,6 @@ export default function App() {
       <main className="container">
         {activeTab === "visa" ? (
           <VisaPage
-            policyVersions={policyVersions}
-            policyVersion={policyVersion}
-            setPolicyVersion={setPolicyVersion}
             files={files}
             setFiles={setFiles}
             loading={loading}

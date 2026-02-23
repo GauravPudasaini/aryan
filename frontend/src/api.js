@@ -1,23 +1,15 @@
 const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 
-export async function fetchPolicyVersions() {
-  const res = await fetch(`${API_BASE}/api/policy/list`);
-  if (!res.ok) throw new Error("Failed to fetch policy list");
-  return await res.json();
-}
-
-export async function submitVisaReview({ files, policyVersion }) {
+export async function submitVisaReview({ files }) {
   const form = new FormData();
   form.append("transcript", files.transcript);
   form.append("bank_statement", files.bank_statement);
   form.append("english_proficiency_test", files.english_proficiency_test);
   form.append("coe", files.coe);
-  if (files.sop_document) form.append("sop_document", files.sop_document);
+  if (files.passport) form.append("passport", files.passport);
+  if (files.citizenship) form.append("citizenship", files.citizenship);
 
-  const url = new URL(`${API_BASE}/api/visa-review`);
-  if (policyVersion) url.searchParams.set("policy_version", policyVersion);
-
-  const res = await fetch(url.toString(), {
+  const res = await fetch(`${API_BASE}/api/visa-review`, {
     method: "POST",
     body: form,
   });

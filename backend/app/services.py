@@ -10,8 +10,10 @@ from openai import AzureOpenAI
 from .rules_engine import evaluate_rules
 from .prompts import (
     BANK_EXTRACT_SYSTEM_PROMPT,
+    CITIZENSHIP_EXTRACT_SYSTEM_PROMPT,
     COE_EXTRACT_SYSTEM_PROMPT,
     IELTS_EXTRACT_SYSTEM_PROMPT,
+    PASSPORT_EXTRACT_SYSTEM_PROMPT,
     SOP_ENHANCE_SYSTEM_PROMPT,
     SOP_SYSTEM_PROMPT,
     TRANSCRIPT_EXTRACT_SYSTEM_PROMPT,
@@ -43,14 +45,26 @@ class LLMService:
 
     # ---------------- Core chat helpers ----------------
 
-    def _chat_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def _chat_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if images:
+            user_content: Any = [{"type": "text", "text": user_prompt}]
+            for img in images:
+                user_content.append({"type": "image_url", "image_url": {"url": img}})
+        else:
+            user_content = user_prompt
+
         response = self.client.chat.completions.create(
             model=self.deployment,
             temperature=0.2,
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": user_content},
             ],
         )
         content = response.choices[0].message.content
@@ -197,10 +211,13 @@ class LLMService:
 
     # ---------------- Extractors ----------------
 
-    def extract_english_facts(self, english_text: str) -> dict[str, Any]:
+    def extract_english_facts(self, english_text: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
         facts = self._chat_json(
             IELTS_EXTRACT_SYSTEM_PROMPT,
-            f"Extract English test facts from this text:\n\n{english_text}".strip(),
+            f"Extract English test facts from this {src}:\n\n{english_text}".strip(),
+            images=images,
         )
 
         # normalize key variants so rules engine is stable
@@ -217,24 +234,53 @@ class LLMService:
 
         return facts if isinstance(facts, dict) else {}
 
-    def extract_transcript_facts(self, transcript: str) -> dict[str, Any]:
+    def extract_transcript_facts(self, transcript: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
         data = self._chat_json(
             TRANSCRIPT_EXTRACT_SYSTEM_PROMPT,
-            f"Extract transcript facts from this text:\n\n{transcript}".strip(),
+            f"Extract transcript facts from this {src}:\n\n{transcript}".strip(),
+            images=images,
         )
         return data if isinstance(data, dict) else {}
 
-    def extract_bank_facts(self, bank_statement: str) -> dict[str, Any]:
+    def extract_bank_facts(self, bank_statement: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
         data = self._chat_json(
             BANK_EXTRACT_SYSTEM_PROMPT,
-            f"Extract bank statement facts from this text:\n\n{bank_statement}".strip(),
+            f"Extract bank statement facts from this {src}:\n\n{bank_statement}".strip(),
+            images=images,
         )
         return data if isinstance(data, dict) else {}
 
-    def extract_coe_facts(self, coe: str) -> dict[str, Any]:
+    def extract_coe_facts(self, coe: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
         data = self._chat_json(
             COE_EXTRACT_SYSTEM_PROMPT,
-            f"Extract CoE facts from this text:\n\n{coe}".strip(),
+            f"Extract CoE facts from this {src}:\n\n{coe}".strip(),
+            images=images,
+        )
+        return data if isinstance(data, dict) else {}
+
+    def extract_passport_facts(self, passport_text: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
+        data = self._chat_json(
+            PASSPORT_EXTRACT_SYSTEM_PROMPT,
+            f"Extract passport facts from this {src}:\n\n{passport_text}".strip(),
+            images=images,
+        )
+        return data if isinstance(data, dict) else {}
+
+    def extract_citizenship_facts(self, citizenship_text: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
+        data = self._chat_json(
+            CITIZENSHIP_EXTRACT_SYSTEM_PROMPT,
+            f"Extract citizenship/identity document facts from this {src}:\n\n{citizenship_text}".strip(),
+            images=images,
         )
         return data if isinstance(data, dict) else {}
 
@@ -245,6 +291,8 @@ class LLMService:
         bank = facts.get("bank_statement") or {}
         coe = facts.get("coe") or {}
         english = facts.get("english_proficiency") or {}
+        passport = facts.get("passport") or {}
+        citizenship = facts.get("citizenship") or {}
 
         # Name consistency
         names = {
@@ -252,6 +300,8 @@ class LLMService:
             "transcript": transcript.get("full_name"),
             "bank": bank.get("account_holder_name"),
             "coe": coe.get("student_name"),
+            "passport": passport.get("full_name"),
+            "citizenship": citizenship.get("full_name"),
         }
         norm_names = {k: self._norm(v) for k, v in names.items() if v}
         unique = sorted(set(norm_names.values()))
@@ -309,8 +359,33 @@ class LLMService:
         else:
             eng_check = {"check": "English Score Extracted", "status": "PASS", "details": f"Overall English score detected: {overall}."}
 
-        return [name_check, gap_check, bank_months_check, spike_check, eng_check]
+        # Passport validity check
+        from .rules_engine import _parse_date as _re_parse_date
+        from datetime import datetime as _dt
+        passport_expiry_raw = passport.get("expiry_date")
+        passport_expiry_dt = _re_parse_date(passport_expiry_raw)
+        if not passport:
+            passport_check = {"check": "Passport", "status": "WARN", "details": "No passport document provided."}
+        elif passport_expiry_dt is None:
+            passport_check = {"check": "Passport", "status": "WARN", "details": "Passport present but expiry date could not be extracted."}
+        else:
+            days_left = (passport_expiry_dt - _dt.utcnow()).days
+            if days_left >= 180:
+                passport_check = {"check": "Passport", "status": "PASS", "details": f"Valid — expires {passport_expiry_raw} ({days_left} days left)."}
+            elif days_left >= 0:
+                passport_check = {"check": "Passport", "status": "WARN", "details": f"Expires soon: {passport_expiry_raw} ({days_left} days left). Consider renewal."}
+            else:
+                passport_check = {"check": "Passport", "status": "FAIL", "details": f"Passport expired on {passport_expiry_raw}. Must renew before applying."}
+        
+        # Citizenship / identity doc check
+        if not citizenship:
+            citizenship_check = {"check": "Identity Document", "status": "WARN", "details": "No citizenship or national identity document provided."}
+        else:
+            doc_type = citizenship.get("document_type", "Identity document")
+            citizenship_check = {"check": "Identity Document", "status": "PASS", "details": f"{doc_type} present and extracted successfully."}
 
+        return [name_check, gap_check, bank_months_check, spike_check, eng_check, passport_check, citizenship_check]
+    
     def _consistency_score(self, checks: list[dict[str, Any]]) -> float:
         if not checks:
             return 0.0
@@ -319,6 +394,7 @@ class LLMService:
         return float(sum(vals) / len(vals))
 
     # ---------------- Main Visa Analysis ----------------
+    
 
     def analyze_visa_documents(
         self,
@@ -326,26 +402,40 @@ class LLMService:
         bank_statement: str,
         english_proficiency_test: str,
         coe: str,
+        passport: str = "",
+        citizenship: str = "",
+        document_images: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        """document_images keys: 'transcript', 'bank_statement', 'english_proficiency_test',
+        'coe', 'passport', 'citizenship'  — values are data URLs."""
+        document_images = document_images or {}
 
         # 1) LLM assessment (narrative + factor scores)
+        govt_section = ""
+        if passport or "passport" in document_images:
+            govt_section += f"\n\n[PASSPORT]\n{passport or '(see attached image)'}"
+        if citizenship or "citizenship" in document_images:
+            govt_section += f"\n\n[IDENTITY_CITIZENSHIP_DOC]\n{citizenship or '(see attached image)'}"
+
         user_prompt = f"""
 Analyze these visa-related documents and return the required JSON.
 
 [TRANSCRIPT]
-{transcript}
+{transcript or '(see attached image)'}
 
 [BANK_STATEMENT]
-{bank_statement}
+{bank_statement or '(see attached image)'}
 
 [ENGLISH_PROFICIENCY_TEST]
-{english_proficiency_test}
+{english_proficiency_test or '(see attached image)'}
 
 [COE]
-{coe}
+{coe or '(see attached image)'}{govt_section}
 """.strip()
 
-        analysis = self._chat_json(VISA_SYSTEM_PROMPT, user_prompt)
+        # Collect all provided images for the big prompt call
+        all_images = [v for v in document_images.values() if v] or None
+        analysis = self._chat_json(VISA_SYSTEM_PROMPT, user_prompt, images=all_images)
         # Ensure required keys exist (and correct types) so API responses never fail schema validation.
         analysis.setdefault("summary", "")
         analysis.setdefault("overall_score", 0)
@@ -382,21 +472,27 @@ Analyze these visa-related documents and return the required JSON.
 
         # 2) Extract structured facts (used for rules + consistency)
         try:
-            english_facts = self.extract_english_facts(english_proficiency_test)
+            english_facts = self.extract_english_facts(
+                english_proficiency_test, image_b64=document_images.get("english_proficiency_test")
+            )
         except Exception:
             english_facts = {}
 
         try:
-            transcript_facts = self.extract_transcript_facts(transcript)
+            transcript_facts = self.extract_transcript_facts(
+                transcript, image_b64=document_images.get("transcript")
+            )
         except Exception:
             transcript_facts = {}
 
         try:
-            bank_facts = self.extract_bank_facts(bank_statement)
+            bank_facts = self.extract_bank_facts(
+                bank_statement, image_b64=document_images.get("bank_statement")
+            )
         except Exception:
             bank_facts = {}
 
-        # deterministic spike detection
+        # deterministic spike detection (text only)
         try:
             computed_spike = self._detect_deposit_spike(bank_statement)
         except Exception:
@@ -405,15 +501,35 @@ Analyze these visa-related documents and return the required JSON.
             bank_facts["deposit_spike"] = computed_spike
 
         try:
-            coe_facts = self.extract_coe_facts(coe)
+            coe_facts = self.extract_coe_facts(coe, image_b64=document_images.get("coe"))
         except Exception:
             coe_facts = {}
+
+        passport_facts: dict[str, Any] = {}
+        if passport or "passport" in document_images:
+            try:
+                passport_facts = self.extract_passport_facts(
+                    passport, image_b64=document_images.get("passport")
+                )
+            except Exception:
+                passport_facts = {}
+
+        citizenship_facts: dict[str, Any] = {}
+        if citizenship or "citizenship" in document_images:
+            try:
+                citizenship_facts = self.extract_citizenship_facts(
+                    citizenship, image_b64=document_images.get("citizenship")
+                )
+            except Exception:
+                citizenship_facts = {}
 
         facts = {
             "english_proficiency": english_facts,
             "transcript": transcript_facts,
             "bank_statement": bank_facts,
             "coe": coe_facts,
+            "passport": passport_facts,
+            "citizenship": citizenship_facts,
         }
 
         # 3) Consistency checks + score
@@ -456,25 +572,27 @@ Analyze these visa-related documents and return the required JSON.
 
     # ---------------- SOP ----------------
 
-    def analyze_sop(self, sop_text: str) -> dict[str, Any]:
+    def analyze_sop(self, sop_text: str, image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
+        src = "image" if image_b64 else "text"
         user_prompt = f"""
 Analyze this Statement of Purpose and return the required JSON.
 
 [SOP]
-{sop_text}
+{sop_text or '(see attached image)'}
 """.strip()
-        return self._chat_json(SOP_SYSTEM_PROMPT, user_prompt)
+        return self._chat_json(SOP_SYSTEM_PROMPT, user_prompt, images=images)
 
-    def enhance_sop(self, sop_text: str, focus: str = "all") -> dict[str, Any]:
+    def enhance_sop(self, sop_text: str, focus: str = "all", image_b64: str | None = None) -> dict[str, Any]:
+        images = [image_b64] if image_b64 else None
         user_prompt = f"""
 Focus area: {focus}
 
 [SOP]
-{sop_text}
+{sop_text or '(see attached image)'}
 """.strip()
-        result = self._chat_json(SOP_ENHANCE_SYSTEM_PROMPT, user_prompt)
+        result = self._chat_json(SOP_ENHANCE_SYSTEM_PROMPT, user_prompt, images=images)
         for i, s in enumerate(result.get("suggestions", [])):
             if not s.get("id"):
                 s["id"] = f"s{i + 1}"
-        result["original_text"] = sop_text
         return result

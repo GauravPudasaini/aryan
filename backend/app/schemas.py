@@ -64,13 +64,15 @@ class SOPAnalyzeResponse(BaseModel):
 
 class SOPEnhanceSuggestion(BaseModel):
     id: str
-    title: str
-    suggestion: str
+    category: str
+    original: str
+    suggested: str
+    reason: str
 
 
 class SOPEnhanceResponse(BaseModel):
-    original_text: str = ""
-    improved_text: str = ""
+    enhanced_full: str = ""
+    summary: str = ""
     suggestions: list[SOPEnhanceSuggestion] = Field(default_factory=list)
 
 

@@ -58,6 +58,8 @@ async def visa_review(
     bank_statement: UploadFile = File(...),
     english_proficiency_test: UploadFile = File(...),
     coe: UploadFile = File(...),
+    passport: UploadFile | None = File(default=None),
+    citizenship: UploadFile | None = File(default=None),
 ) -> VisaReviewResponse:
     try:
         llm_service = _get_llm_service()
@@ -70,39 +72,91 @@ async def visa_review(
         )
         coe_parsed = parse_document_bytes(coe.filename or "coe", await coe.read())
 
+        passport_text = ""
+        passport_parsed = None
+        if passport and passport.filename:
+            passport_parsed = parse_document_bytes(passport.filename, await passport.read())
+            passport_text = passport_parsed.extracted_text
+
+        citizenship_text = ""
+        citizenship_parsed = None
+        if citizenship and citizenship.filename:
+            citizenship_parsed = parse_document_bytes(citizenship.filename, await citizenship.read())
+            citizenship_text = citizenship_parsed.extracted_text
+
+        # Build per-document image dict for vision-capable analysis
+        document_images: dict[str, str] = {}
+        if transcript_parsed.is_image and transcript_parsed.image_b64:
+            document_images["transcript"] = transcript_parsed.image_b64
+        if bank_parsed.is_image and bank_parsed.image_b64:
+            document_images["bank_statement"] = bank_parsed.image_b64
+        if english_parsed.is_image and english_parsed.image_b64:
+            document_images["english_proficiency_test"] = english_parsed.image_b64
+        if coe_parsed.is_image and coe_parsed.image_b64:
+            document_images["coe"] = coe_parsed.image_b64
+        if passport_parsed and passport_parsed.is_image and passport_parsed.image_b64:
+            document_images["passport"] = passport_parsed.image_b64
+        if citizenship_parsed and citizenship_parsed.is_image and citizenship_parsed.image_b64:
+            document_images["citizenship"] = citizenship_parsed.image_b64
+
         result = llm_service.analyze_visa_documents(
             transcript=transcript_parsed.extracted_text,
             bank_statement=bank_parsed.extracted_text,
             english_proficiency_test=english_parsed.extracted_text,
             coe=coe_parsed.extracted_text,
+            passport=passport_text,
+            citizenship=citizenship_text,
+            document_images=document_images or None,
         )
 
-        result["document_overview"] = [
+        doc_overview = [
             {
                 "type": "Transcript",
                 "filename": transcript_parsed.filename,
                 "extension": transcript_parsed.extension,
                 "extracted_chars": transcript_parsed.extracted_chars,
+                "is_image": transcript_parsed.is_image,
             },
             {
                 "type": "Bank Statement",
                 "filename": bank_parsed.filename,
                 "extension": bank_parsed.extension,
                 "extracted_chars": bank_parsed.extracted_chars,
+                "is_image": bank_parsed.is_image,
             },
             {
                 "type": "English Proficiency Test",
                 "filename": english_parsed.filename,
                 "extension": english_parsed.extension,
                 "extracted_chars": english_parsed.extracted_chars,
+                "is_image": english_parsed.is_image,
             },
             {
-                "type": "COE",
+                "type": "CoE",
                 "filename": coe_parsed.filename,
                 "extension": coe_parsed.extension,
                 "extracted_chars": coe_parsed.extracted_chars,
+                "is_image": coe_parsed.is_image,
             },
         ]
+        if passport_parsed:
+            doc_overview.append({
+                "type": "Passport",
+                "filename": passport_parsed.filename,
+                "extension": passport_parsed.extension,
+                "extracted_chars": passport_parsed.extracted_chars,
+                "is_image": passport_parsed.is_image,
+            })
+        if citizenship_parsed:
+            doc_overview.append({
+                "type": "Citizenship / Identity Document",
+                "filename": citizenship_parsed.filename,
+                "extension": citizenship_parsed.extension,
+                "extracted_chars": citizenship_parsed.extracted_chars,
+                "is_image": citizenship_parsed.is_image,
+            })
+
+        result["document_overview"] = doc_overview
 
         return VisaReviewResponse(**result)
 
@@ -117,12 +171,16 @@ async def sop_analyze(sop_document: UploadFile = File(...)) -> SOPAnalyzeRespons
     try:
         llm_service = _get_llm_service()
         sop_parsed = parse_document_bytes(sop_document.filename or "sop", await sop_document.read())
-        result = llm_service.analyze_sop(sop_parsed.extracted_text)
+        result = llm_service.analyze_sop(
+            sop_parsed.extracted_text,
+            image_b64=sop_parsed.image_b64 if sop_parsed.is_image else None,
+        )
 
         result["source_document"] = {
             "filename": sop_parsed.filename,
             "extension": sop_parsed.extension,
             "extracted_chars": sop_parsed.extracted_chars,
+            "is_image": sop_parsed.is_image,
         }
 
         return SOPAnalyzeResponse(**result)
@@ -141,7 +199,11 @@ async def sop_enhance(
     try:
         llm_service = _get_llm_service()
         sop_parsed = parse_document_bytes(sop_document.filename or "sop", await sop_document.read())
-        result = llm_service.enhance_sop(sop_parsed.extracted_text, focus=focus)
+        result = llm_service.enhance_sop(
+            sop_parsed.extracted_text,
+            focus=focus,
+            image_b64=sop_parsed.image_b64 if sop_parsed.is_image else None,
+        )
         return SOPEnhanceResponse(**result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -18,7 +18,10 @@ Return strict JSON using this exact shape:
     "institution": "string",
     "funds_summary": "string",
     "english_summary": "string",
-    "timeline_summary": "string"
+    "timeline_summary": "string",
+    "passport_number": "string|null",
+    "passport_expiry": "string|null",
+    "nationality": "string|null"
   },
   "factors": [
     {
@@ -172,27 +175,47 @@ Extract CoE facts into this JSON:
 """.strip()
 
 
-# ---------- Policy extraction prompt ----------
-POLICY_EXTRACT_SYSTEM_PROMPT = """You are a strict policy-to-rules extraction engine.
+# ---------- Government document extraction prompts ----------
 
-Goal: Convert pasted official visa policy text into a SMALL set of machine-checkable rules.
+PASSPORT_EXTRACT_SYSTEM_PROMPT = """You are a strict information extraction engine.
 
 Rules:
 1) Output MUST be a single JSON object and nothing else.
-2) Do not add extra keys beyond the schema.
-3) If something is not clearly stated, use null.
-4) Keep values realistic and conservative.
+2) If a value is missing, use null.
+3) Numbers must be numbers (not strings).
+4) Dates must be ISO format "YYYY-MM-DD" where possible.
 
-Return JSON EXACTLY in this schema:
+Extract passport details into this JSON:
 {
-  "country": "Australia",
-  "visa_type": "Student",
-  "min_ielts_overall": number|null,
-  "min_bank_statement_months": number|null,
-  "min_gpa": number|null,
-  "min_average_bank_balance": number|null,
-  "max_study_gap_years": number|null,
-  "notes": "string"
+  "full_name": "string|null",
+  "passport_number": "string|null",
+  "nationality": "string|null",
+  "date_of_birth": "string|null",
+  "issue_date": "string|null",
+  "expiry_date": "string|null",
+  "issuing_country": "string|null",
+  "place_of_issue": "string|null"
+}
+""".strip()
+
+
+CITIZENSHIP_EXTRACT_SYSTEM_PROMPT = """You are a strict information extraction engine.
+
+Rules:
+1) Output MUST be a single JSON object and nothing else.
+2) If a value is missing, use null.
+3) Dates must be ISO format "YYYY-MM-DD" where possible.
+
+Extract citizenship/national identity document details into this JSON:
+{
+  "full_name": "string|null",
+  "document_type": "string|null",
+  "document_number": "string|null",
+  "nationality": "string|null",
+  "date_of_birth": "string|null",
+  "issue_date": "string|null",
+  "expiry_date": "string|null",
+  "issuing_authority": "string|null"
 }
 """.strip()
 

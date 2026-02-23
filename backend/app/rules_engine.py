@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 
 
@@ -19,9 +20,19 @@ def _to_int(x: Any) -> int | None:
         return None
 
 
-# ------------------------------
+def _parse_date(x: Any) -> datetime | None:
+    """Try to parse an ISO or common date string into a datetime."""
+    if not x:
+        return None
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(x).strip(), fmt)
+        except Exception:
+            pass
+    return None
+
+
 # Hardcoded rules (Australia demo)
-# ------------------------------
 DEFAULT_RULES = {
     # English (minimum overall)
     "min_english_overall": 6.0,  # works as IELTS-like scale; for PTE/TOEFL map in extractor later
@@ -54,6 +65,8 @@ def evaluate_rules(facts: dict[str, Any], consistency_checks: list[dict[str, Any
     english = facts.get("english_proficiency") or {}
     bank = facts.get("bank_statement") or {}
     transcript = facts.get("transcript") or {}
+    passport = facts.get("passport") or {}
+    citizenship = facts.get("citizenship") or {}
 
     breakdown: list[dict[str, Any]] = []
     failed: list[str] = []
@@ -70,11 +83,13 @@ def evaluate_rules(facts: dict[str, Any], consistency_checks: list[dict[str, Any
             failed.append(rule)
 
     # Points must sum to 100
-    PTS_ENGLISH = 30
-    PTS_BANK_MONTHS = 20
-    PTS_AVG_BAL = 20
-    PTS_GPA = 20
-    PTS_NAME_MATCH = 10
+    PTS_ENGLISH      = 25
+    PTS_BANK_MONTHS  = 15
+    PTS_AVG_BAL      = 15
+    PTS_GPA          = 15
+    PTS_NAME_MATCH   = 10
+    PTS_PASSPORT     = 15
+    PTS_CITIZENSHIP  = 5
 
     # ---------------- English ----------------
     min_eng = _to_float(DEFAULT_RULES.get("min_english_overall"))
@@ -127,6 +142,38 @@ def evaluate_rules(facts: dict[str, Any], consistency_checks: list[dict[str, Any
         add(f"GPA >= {min_gpa}", PTS_GPA, "PASS", f"gpa={gpa}")
     else:
         add(f"GPA >= {min_gpa}", PTS_GPA, "FAIL", f"gpa={gpa}")
+
+    # ---------------- Passport validity ----------------
+    expiry_raw = passport.get("expiry_date")
+    expiry_dt = _parse_date(expiry_raw)
+    if not passport:
+        add("Passport provided", PTS_PASSPORT, "WARN", "No passport document uploaded")
+    elif expiry_dt is None:
+        add("Passport validity", PTS_PASSPORT, "WARN", "Could not extract passport expiry date")
+    else:
+        today = datetime.utcnow()
+        days_left = (expiry_dt - today).days
+        if days_left >= 180:
+            add("Passport validity >= 6 months from today", PTS_PASSPORT, "PASS",
+                f"Expires {expiry_raw} ({days_left} days remaining)")
+        elif days_left >= 0:
+            add("Passport validity >= 6 months from today", PTS_PASSPORT, "WARN",
+                f"Passport expires soon: {expiry_raw} ({days_left} days remaining). Consider renewal.")
+        else:
+            add("Passport validity >= 6 months from today", PTS_PASSPORT, "FAIL",
+                f"Passport expired on {expiry_raw}. Must be renewed before applying.")
+
+    # ---------------- Citizenship / identity doc ----------------
+    if not citizenship:
+        add("Identity/citizenship document", PTS_CITIZENSHIP, "WARN", "No citizenship or national identity document uploaded")
+    else:
+        cit_name = citizenship.get("full_name") or citizenship.get("document_number")
+        if cit_name:
+            add("Identity/citizenship document present", PTS_CITIZENSHIP, "PASS",
+                f"Document type: {citizenship.get('document_type', 'N/A')}")
+        else:
+            add("Identity/citizenship document present", PTS_CITIZENSHIP, "WARN",
+                "Document uploaded but key fields could not be extracted")
 
     # ---------------- Name consistency (from checks) ----------------
     name_status = next((c.get("status") for c in consistency_checks if c.get("check") == "Name Match"), None)
