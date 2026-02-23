@@ -1,12 +1,17 @@
 import json
-from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from .file_parser import parse_document_bytes
-from .schemas import SOPAnalyzeResponse, SOPEnhanceRequest, SOPEnhanceResponse, VisaChatRequest, VisaChatResponse, VisaReviewResponse
+from .schemas import (
+    SOPAnalyzeResponse,
+    SOPEnhanceResponse,
+    VisaChatRequest,
+    VisaChatResponse,
+    VisaReviewResponse,
+)
 from .services import LLMService
 
 app = FastAPI(title="AI Visa Reviewer API", version="1.0.0")
@@ -27,6 +32,7 @@ def _get_llm_service() -> LLMService:
     global _llm_service, _llm_service_error
     if _llm_service is not None:
         return _llm_service
+
     if _llm_service_error is None:
         try:
             _llm_service = LLMService()
@@ -41,36 +47,9 @@ def _get_llm_service() -> LLMService:
     )
 
 
-def _policies_dir() -> Path:
-    # backend/app/main.py -> backend/policies
-    return Path(__file__).resolve().parents[1] / "policies"
-
-
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
-
-
-@app.get("/api/policy/list")
-def policy_list() -> list[str]:
-    """Return a list of selectable policy versions for the UI."""
-    base = _policies_dir()
-    out: list[str] = []
-
-    if base.exists():
-        # Keep current_policy.txt as an option (LLM-extracted rules), but don't make it the UI default.
-        if (base / "current_policy.txt").exists():
-            out.append("current_policy.txt")
-
-        for p in sorted(base.glob("*.json")):
-            try:
-                data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-                label = data.get("policy_version") if isinstance(data, dict) else None
-                out.append(str(label or p.name))
-            except Exception:
-                out.append(p.name)
-
-    return out
 
 
 @app.post("/api/visa-review", response_model=VisaReviewResponse)
@@ -79,7 +58,6 @@ async def visa_review(
     bank_statement: UploadFile = File(...),
     english_proficiency_test: UploadFile = File(...),
     coe: UploadFile = File(...),
-    policy_version: str | None = Query(default=None),
 ) -> VisaReviewResponse:
     try:
         llm_service = _get_llm_service()
@@ -97,14 +75,33 @@ async def visa_review(
             bank_statement=bank_parsed.extracted_text,
             english_proficiency_test=english_parsed.extracted_text,
             coe=coe_parsed.extracted_text,
-            policy_version=policy_version,
         )
 
         result["document_overview"] = [
-            {"type": "Transcript", "filename": transcript_parsed.filename, "extension": transcript_parsed.extension, "extracted_chars": transcript_parsed.extracted_chars},
-            {"type": "Bank Statement", "filename": bank_parsed.filename, "extension": bank_parsed.extension, "extracted_chars": bank_parsed.extracted_chars},
-            {"type": "English Proficiency Test", "filename": english_parsed.filename, "extension": english_parsed.extension, "extracted_chars": english_parsed.extracted_chars},
-            {"type": "COE", "filename": coe_parsed.filename, "extension": coe_parsed.extension, "extracted_chars": coe_parsed.extracted_chars},
+            {
+                "type": "Transcript",
+                "filename": transcript_parsed.filename,
+                "extension": transcript_parsed.extension,
+                "extracted_chars": transcript_parsed.extracted_chars,
+            },
+            {
+                "type": "Bank Statement",
+                "filename": bank_parsed.filename,
+                "extension": bank_parsed.extension,
+                "extracted_chars": bank_parsed.extracted_chars,
+            },
+            {
+                "type": "English Proficiency Test",
+                "filename": english_parsed.filename,
+                "extension": english_parsed.extension,
+                "extracted_chars": english_parsed.extracted_chars,
+            },
+            {
+                "type": "COE",
+                "filename": coe_parsed.filename,
+                "extension": coe_parsed.extension,
+                "extracted_chars": coe_parsed.extracted_chars,
+            },
         ]
 
         return VisaReviewResponse(**result)
@@ -121,11 +118,13 @@ async def sop_analyze(sop_document: UploadFile = File(...)) -> SOPAnalyzeRespons
         llm_service = _get_llm_service()
         sop_parsed = parse_document_bytes(sop_document.filename or "sop", await sop_document.read())
         result = llm_service.analyze_sop(sop_parsed.extracted_text)
+
         result["source_document"] = {
             "filename": sop_parsed.filename,
             "extension": sop_parsed.extension,
             "extracted_chars": sop_parsed.extracted_chars,
         }
+
         return SOPAnalyzeResponse(**result)
 
     except ValueError as exc:

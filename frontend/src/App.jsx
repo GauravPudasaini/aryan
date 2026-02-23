@@ -622,7 +622,7 @@ function VisaPage({
   function onFileChange(key, file) {
     setFiles((prev) => ({ ...prev, [key]: file }));
   }
-
+  console.log(result)
   return (
     <div className="grid">
       <Card
@@ -689,7 +689,6 @@ function VisaPage({
                 </ul>
               ) : null}
             </Card>
-
             {Array.isArray(result.strengths) && result.strengths.length ? (
               <Card title="Strengths">
                 <ul className="list">
@@ -717,6 +716,8 @@ function VisaPage({
               >
                 <Progress value={result.policy_result?.score ?? 0} />
                 <div className="mini">
+                  {console.log(result.policy_result.breakdown)}
+                  {/* yo bhag ho */}
                   {(result.policy_result?.breakdown || []).map((it, idx) => (
                     <div className="mini-row" key={idx}>
                       <Badge type={statusBadgeType(it.status)}>{it.status}</Badge>

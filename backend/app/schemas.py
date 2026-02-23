@@ -11,56 +11,39 @@ class RiskFactor(BaseModel):
     evidence: str
 
 
-class PolicyRuleResult(BaseModel):
+class RuleBreakdownItem(BaseModel):
     rule: str
     status: Literal["PASS", "WARN", "FAIL", "NA"]
     details: str | None = None
     points: float = 0.0
 
 
-class PolicyResult(BaseModel):
+class RulesResult(BaseModel):
     status: Literal["PASS", "WARN", "FAIL", "NA"]
     score: float = 0.0
     failed_rules: list[str] = Field(default_factory=list)
-    breakdown: list[PolicyRuleResult] = Field(default_factory=list)
-
-
-class ConsistencyCheck(BaseModel):
-    check: str
-    status: Literal["PASS", "WARN", "FAIL"]
-    details: str
-
-
-class ScoringBreakdown(BaseModel):
-    llm_score: float
-    policy_score: float
-    consistency_score: float
-    final_score: float
-    weights: dict[str, float]
+    breakdown: list[RuleBreakdownItem] = Field(default_factory=list)
 
 
 class VisaReviewResponse(BaseModel):
-    # Core info
-    extracted_profile: dict[str, Any]
-    factors: list[RiskFactor]
-
-    # Final decision
-    overall_score: float
-    overall_risk: Literal["Low", "Medium", "High"]
-    summary: str
-
-    # Actionable structure (added)
-    strengths: list[str]
-    weaknesses: list[str]
-    recommendations: list[str]
-
-    # Support outputs (visible and useful)
-    consistency_checks: list[ConsistencyCheck] = Field(default_factory=list)
-    policy_result: PolicyResult
-    scoring: ScoringBreakdown
-
-    # Optional metadata (safe to show)
+    extracted_profile: dict[str, Any] = Field(default_factory=dict)
     document_overview: list[dict[str, Any]] = Field(default_factory=list)
+    factors: list[RiskFactor] = Field(default_factory=list)
+
+    overall_score: float = 0.0
+    overall_risk: Literal["Low", "Medium", "High"] = "Medium"
+    summary: str = ""
+
+    # ✅ IMPORTANT: give defaults so missing fields don't crash
+    next_actions: list[str] = Field(default_factory=list)
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+
+    # If you still have these in frontend output
+    rules_result: RulesResult | None = None
+    consistency_checks: list[dict[str, Any]] = Field(default_factory=list)
+    scoring: dict[str, Any] = Field(default_factory=dict)
 
 
 class SOPDimension(BaseModel):
@@ -70,40 +53,30 @@ class SOPDimension(BaseModel):
 
 
 class SOPAnalyzeResponse(BaseModel):
-    overall_score: float
+    overall_score: float = 0.0
     source_document: dict[str, Any] | None = None
-    summary: str
-    dimensions: list[SOPDimension]
-    strengths: list[str]
-    weaknesses: list[str]
-    improvements: list[str]
+    summary: str = ""
+    dimensions: list[SOPDimension] = Field(default_factory=list)
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    improvements: list[str] = Field(default_factory=list)
+
+
+class SOPEnhanceSuggestion(BaseModel):
+    id: str
+    title: str
+    suggestion: str
+
+
+class SOPEnhanceResponse(BaseModel):
+    original_text: str = ""
+    improved_text: str = ""
+    suggestions: list[SOPEnhanceSuggestion] = Field(default_factory=list)
 
 
 class VisaChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(min_length=1)
 
 
 class VisaChatResponse(BaseModel):
     answer: str
-
-
-# ---------- SOP Enhancement ----------
-
-class SOPChangeSuggestion(BaseModel):
-    id: str
-    category: str   # "Clarity" | "Tone" | "Structure" | "Conciseness" | "Grammar" | "Opening" | "Closing"
-    original: str   # exact substring from the source SOP
-    suggested: str  # replacement text
-    reason: str     # short explanation
-
-
-class SOPEnhanceResponse(BaseModel):
-    original_text: str              # original SOP text (for frontend preview rebuild)
-    enhanced_full: str              # fully-enhanced version (all suggestions applied)
-    suggestions: list[SOPChangeSuggestion]
-    summary: str                    # one-paragraph summary of what was improved
-
-
-class SOPEnhanceRequest(BaseModel):
-    sop_text: str = Field(min_length=10, max_length=20000)
-    focus: str = Field(default="all")   # "all" | "clarity" | "tone" | "structure" | "conciseness" | "grammar"

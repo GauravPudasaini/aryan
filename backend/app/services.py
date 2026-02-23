@@ -2,24 +2,21 @@ import json
 import os
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Iterator
 
 from dotenv import load_dotenv
 from openai import AzureOpenAI
 
-from .policy_engine import evaluate_policy
-from .policy_store import PolicyStore
+from .rules_engine import evaluate_rules
 from .prompts import (
     BANK_EXTRACT_SYSTEM_PROMPT,
     COE_EXTRACT_SYSTEM_PROMPT,
     IELTS_EXTRACT_SYSTEM_PROMPT,
-    POLICY_EXTRACT_SYSTEM_PROMPT,
     SOP_ENHANCE_SYSTEM_PROMPT,
     SOP_SYSTEM_PROMPT,
     TRANSCRIPT_EXTRACT_SYSTEM_PROMPT,
-    VISA_CHAT_SYSTEM_PROMPT,
     VISA_CHAT_STREAM_SYSTEM_PROMPT,
+    VISA_CHAT_SYSTEM_PROMPT,
     VISA_SYSTEM_PROMPT,
 )
 
@@ -44,10 +41,7 @@ class LLMService:
             azure_endpoint=endpoint,
         )
 
-        # Policy lives in backend/policies/current_policy.txt
-        # We set base_dir relative to this file: backend/app/services.py -> backend/policies
-        backend_dir = Path(__file__).resolve().parents[1]
-        self.policy_store = PolicyStore(str(backend_dir / "policies"))
+    # ---------------- Core chat helpers ----------------
 
     def _chat_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         response = self.client.chat.completions.create(
@@ -59,11 +53,9 @@ class LLMService:
                 {"role": "user", "content": user_prompt},
             ],
         )
-
         content = response.choices[0].message.content
         if not content:
             raise ValueError("Empty response from model")
-
         try:
             return json.loads(content)
         except json.JSONDecodeError:
@@ -79,141 +71,22 @@ class LLMService:
             ],
             stream=True,
         )
-
         for event in stream:
             try:
                 delta = event.choices[0].delta
                 content = getattr(delta, "content", None)
             except Exception:
                 content = None
-
             if content:
                 yield str(content)
 
-    @staticmethod
-    def _ensure_quoted_lines(text: str) -> str:
-        raw_lines = [ln.strip() for ln in (text or "").splitlines()]
-        lines = [ln for ln in raw_lines if ln]
-        if not lines:
-            return ""
-
-        quoted_re = re.compile(r'^\s*".*"\s*$')
-        if all(quoted_re.match(ln) for ln in lines):
-            return "\n".join(lines)
-
-        out: list[str] = []
-        for ln in lines:
-            # Remove common bullet/number prefixes
-            ln = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln)
-            # Remove trailing ':' for headings
-            if ln.endswith(":"):
-                ln = ln[:-1].rstrip()
-            out.append(f'"{ln}"')
-        return "\n".join(out)
-
-    def answer_visa_question(self, message: str) -> str:
-        msg = (message or "").strip()
-        if not msg:
-            raise ValueError("Message cannot be empty")
-
-        data = self._chat_json(VISA_CHAT_SYSTEM_PROMPT, msg)
-        answer = data.get("answer")
-        if not isinstance(answer, str) or not answer.strip():
-            raise ValueError("Model did not return an answer")
-        return answer.strip()
-
-    def stream_visa_answer(self, message: str) -> Iterator[str]:
-        msg = (message or "").strip()
-        if not msg:
-            raise ValueError("Message cannot be empty")
-        return self._chat_stream_text(VISA_CHAT_STREAM_SYSTEM_PROMPT, msg)
-
-    # ---------- Policy loading ----------
-
-    def _policy_rules_from_json(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Map a structured JSON policy into the flat rule keys used by evaluate_policy()."""
-        rules = data.get("rules") if isinstance(data, dict) else None
-        if not isinstance(rules, dict):
-            rules = data
-
-        english = rules.get("english") if isinstance(rules, dict) else None
-        financial = rules.get("financial") if isinstance(rules, dict) else None
-        academic = rules.get("academic") if isinstance(rules, dict) else None
-
-        out: dict[str, Any] = {}
-
-        if isinstance(english, dict) and "ielts_overall_min" in english:
-            out["min_ielts_overall"] = english.get("ielts_overall_min")
-
-        if isinstance(financial, dict) and "bank_statement_months_min" in financial:
-            out["min_bank_statement_months"] = financial.get("bank_statement_months_min")
-
-        # Optional: only some policies define this
-        if isinstance(financial, dict) and "min_average_bank_balance" in financial:
-            out["min_average_bank_balance"] = financial.get("min_average_bank_balance")
-
-        if isinstance(academic, dict) and "gpa_min_recommended" in academic:
-            out["min_gpa"] = academic.get("gpa_min_recommended")
-
-        return out
-
-    def _find_policy_json_path(self, policy_version: str) -> Path | None:
-        base = getattr(self.policy_store, "base_dir", None)
-        if not isinstance(base, Path) or not base.exists():
-            return None
-
-        # Fast path: user selected a filename
-        direct = base / policy_version
-        if direct.exists() and direct.suffix.lower() == ".json":
-            return direct
-
-        # Otherwise match by file stem or policy_version inside JSON
-        for p in sorted(base.glob("*.json")):
-            if p.stem == policy_version:
-                return p
-            try:
-                data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-                if isinstance(data, dict) and str(data.get("policy_version") or "") == policy_version:
-                    return p
-            except Exception:
-                continue
-
-        return None
-
-    def _load_policy_rules(self, policy_version: str | None) -> tuple[dict[str, Any], str]:
-        """Returns (rules, source_label)."""
-        pv = (policy_version or "").strip()
-
-        # If the UI selected a JSON policy version, use it.
-        if pv and pv != "current_policy.txt":
-            path = self._find_policy_json_path(pv)
-            if path is None:
-                return {}, "none"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
-                flat = self._policy_rules_from_json(data if isinstance(data, dict) else {})
-                return flat, path.name
-            except Exception:
-                return {}, path.name
-
-        # Otherwise fall back to current_policy.txt -> LLM extraction -> cache
-        pol = self.policy_store.get_rules(self.extract_policy_rules)
-        return pol.rules or {}, pol.source
-
-    # ---------- Helpers (non-LLM logic) ----------
+    # ---------------- Small utilities ----------------
 
     @staticmethod
     def _norm(s: Any) -> str:
         if s is None:
             return ""
         return re.sub(r"\s+", " ", str(s)).strip().lower()
-
-    @staticmethod
-    def _first_year(text: Any) -> int | None:
-        if not text:
-            return None
-        m = re.search(r"(19\d{2}|20\d{2})", str(text))
-        return int(m.group(1)) if m else None
 
     @staticmethod
     def _to_float(x: Any) -> float | None:
@@ -232,6 +105,13 @@ class LLMService:
             return int(float(x))
         except Exception:
             return None
+
+    @staticmethod
+    def _first_year(text: Any) -> int | None:
+        if not text:
+            return None
+        m = re.search(r"(19\d{2}|20\d{2})", str(text))
+        return int(m.group(1)) if m else None
 
     @staticmethod
     def _safe_date_year(x: Any) -> int | None:
@@ -256,11 +136,10 @@ class LLMService:
 
     def _detect_deposit_spike(self, bank_text: str) -> bool | None:
         """
-        Deterministically detect a suspicious deposit spike from raw bank statement text.
-        Returns:
-          True  -> spike likely
-          False -> spike unlikely
-          None  -> not enough info
+        Deterministic spike detector:
+        True  = spike likely
+        False = spike unlikely
+        None  = not enough data
         """
         if not bank_text:
             return None
@@ -282,7 +161,6 @@ class LLMService:
                     continue
                 amounts.append(val)
 
-        # Not enough deposit events to decide
         if len(amounts) < 4:
             return None
 
@@ -290,53 +168,77 @@ class LLMService:
         n = len(amounts)
         median = amounts[n // 2] if n % 2 == 1 else (amounts[n // 2 - 1] + amounts[n // 2]) / 2
         max_amt = amounts[-1]
-
         if median <= 0:
             return None
 
-        # Spike = >= 3x median and at least +500k above median (NPR scale friendly)
         if max_amt >= (3 * median) and max_amt >= (median + 500000):
             return True
-
-        # Strongly no spike if max <= 2x median
         if max_amt <= (2 * median):
             return False
-
         return None
 
-    # ---------- Extractors ----------
+    # ---------------- Chatbot ----------------
 
-    def extract_ielts_facts(self, english_proficiency_test: str) -> dict[str, Any]:
-        return self._chat_json(
+    def answer_visa_question(self, message: str) -> str:
+        msg = (message or "").strip()
+        if not msg:
+            raise ValueError("Message cannot be empty")
+        data = self._chat_json(VISA_CHAT_SYSTEM_PROMPT, msg)
+        answer = data.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Model did not return an answer")
+        return answer.strip()
+
+    def stream_visa_answer(self, message: str) -> Iterator[str]:
+        msg = (message or "").strip()
+        if not msg:
+            raise ValueError("Message cannot be empty")
+        return self._chat_stream_text(VISA_CHAT_STREAM_SYSTEM_PROMPT, msg)
+
+    # ---------------- Extractors ----------------
+
+    def extract_english_facts(self, english_text: str) -> dict[str, Any]:
+        facts = self._chat_json(
             IELTS_EXTRACT_SYSTEM_PROMPT,
-            f"Extract English test facts from this text:\n\n{english_proficiency_test}".strip(),
+            f"Extract English test facts from this text:\n\n{english_text}".strip(),
         )
 
+        # normalize key variants so rules engine is stable
+        if isinstance(facts, dict) and facts.get("overall") is None:
+            facts["overall"] = (
+                facts.get("overall_score")
+                or facts.get("overall_band")
+                or facts.get("average_band")
+                or facts.get("total")
+                or facts.get("total_score")
+            )
+        if isinstance(facts, dict) and not facts.get("test_type") and facts.get("test_name"):
+            facts["test_type"] = facts.get("test_name")
+
+        return facts if isinstance(facts, dict) else {}
+
     def extract_transcript_facts(self, transcript: str) -> dict[str, Any]:
-        return self._chat_json(
+        data = self._chat_json(
             TRANSCRIPT_EXTRACT_SYSTEM_PROMPT,
             f"Extract transcript facts from this text:\n\n{transcript}".strip(),
         )
+        return data if isinstance(data, dict) else {}
 
     def extract_bank_facts(self, bank_statement: str) -> dict[str, Any]:
-        return self._chat_json(
+        data = self._chat_json(
             BANK_EXTRACT_SYSTEM_PROMPT,
             f"Extract bank statement facts from this text:\n\n{bank_statement}".strip(),
         )
+        return data if isinstance(data, dict) else {}
 
     def extract_coe_facts(self, coe: str) -> dict[str, Any]:
-        return self._chat_json(
+        data = self._chat_json(
             COE_EXTRACT_SYSTEM_PROMPT,
             f"Extract CoE facts from this text:\n\n{coe}".strip(),
         )
+        return data if isinstance(data, dict) else {}
 
-    def extract_policy_rules(self, policy_text: str) -> dict[str, Any]:
-        return self._chat_json(
-            POLICY_EXTRACT_SYSTEM_PROMPT,
-            f"Extract policy rules from this policy text:\n\n{policy_text}".strip(),
-        )
-
-    # ---------- Consistency checks ----------
+    # ---------------- Consistency checks ----------------
 
     def _build_consistency_checks(self, facts: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, Any]]:
         transcript = facts.get("transcript") or {}
@@ -361,7 +263,7 @@ class LLMService:
             detail = "; ".join([f"{k}: {names.get(k)}" for k in names.keys() if names.get(k)])
             name_check = {"check": "Name Match", "status": "FAIL", "details": f"Different names detected. {detail}"}
 
-        # Study gap (end_year vs CoE start year)
+        # Study gap (transcript end_year vs CoE start year)
         grad_year = self._to_int(transcript.get("end_year"))
         coe_start_year = self._safe_date_year(coe.get("start_date"))
         if grad_year and coe_start_year:
@@ -394,7 +296,14 @@ class LLMService:
             spike_check = {"check": "Deposit Pattern", "status": "WARN", "details": "Could not determine whether a deposit spike exists."}
 
         # English score extracted
-        overall = self._to_float(english.get("overall"))
+        overall = self._to_float(
+            english.get("overall")
+            or english.get("overall_score")
+            or english.get("overall_band")
+            or english.get("average_band")
+            or english.get("total")
+            or english.get("total_score")
+        )
         if overall is None:
             eng_check = {"check": "English Score Extracted", "status": "WARN", "details": "Could not extract an overall English test score."}
         else:
@@ -407,9 +316,9 @@ class LLMService:
             return 0.0
         mapping = {"PASS": 100.0, "WARN": 60.0, "FAIL": 20.0}
         vals = [mapping.get(c.get("status", "WARN"), 60.0) for c in checks]
-        return sum(vals) / len(vals)
+        return float(sum(vals) / len(vals))
 
-    # ---------- Main Visa Analysis ----------
+    # ---------------- Main Visa Analysis ----------------
 
     def analyze_visa_documents(
         self,
@@ -417,9 +326,9 @@ class LLMService:
         bank_statement: str,
         english_proficiency_test: str,
         coe: str,
-        policy_version: str | None = None,
     ) -> dict[str, Any]:
-        # 1) LLM visa reasoning (soft assessment)
+
+        # 1) LLM assessment (narrative + factor scores)
         user_prompt = f"""
 Analyze these visa-related documents and return the required JSON.
 
@@ -437,18 +346,43 @@ Analyze these visa-related documents and return the required JSON.
 """.strip()
 
         analysis = self._chat_json(VISA_SYSTEM_PROMPT, user_prompt)
-
-        # Ensure new fields exist even if model forgets
+        # Ensure required keys exist (and correct types) so API responses never fail schema validation.
+        analysis.setdefault("summary", "")
+        analysis.setdefault("overall_score", 0)
+        analysis.setdefault("overall_risk", "Medium")
+        analysis.setdefault("extracted_profile", {})
+        analysis.setdefault("factors", [])
+        analysis.setdefault("next_actions", [])
         analysis.setdefault("strengths", [])
         analysis.setdefault("weaknesses", [])
         analysis.setdefault("recommendations", [])
 
-        # LLM score (as float)
+        def _ensure_list(v: Any) -> list[Any]:
+            return v if isinstance(v, list) else []
+
+        def _ensure_dict(v: Any) -> dict[str, Any]:
+            return v if isinstance(v, dict) else {}
+
+        analysis["extracted_profile"] = _ensure_dict(analysis.get("extracted_profile"))
+        analysis["factors"] = _ensure_list(analysis.get("factors"))
+        analysis["next_actions"] = _ensure_list(analysis.get("next_actions"))
+        analysis["strengths"] = _ensure_list(analysis.get("strengths"))
+        analysis["weaknesses"] = _ensure_list(analysis.get("weaknesses"))
+        analysis["recommendations"] = _ensure_list(analysis.get("recommendations"))
+
+        # If the model returned a non-string summary, normalize it.
+        if not isinstance(analysis.get("summary"), str):
+            analysis["summary"] = str(analysis.get("summary") or "")
+
+        # If the model returned a bad risk label, normalize it.
+        if analysis.get("overall_risk") not in ("Low", "Medium", "High"):
+            analysis["overall_risk"] = "Medium"
+
         llm_score = float(self._to_float(analysis.get("overall_score")) or 0.0)
 
-        # 2) Extract facts (internal only)
+        # 2) Extract structured facts (used for rules + consistency)
         try:
-            english_facts = self.extract_ielts_facts(english_proficiency_test)
+            english_facts = self.extract_english_facts(english_proficiency_test)
         except Exception:
             english_facts = {}
 
@@ -462,7 +396,7 @@ Analyze these visa-related documents and return the required JSON.
         except Exception:
             bank_facts = {}
 
-        # Deterministic spike detection (preferred)
+        # deterministic spike detection
         try:
             computed_spike = self._detect_deposit_spike(bank_statement)
         except Exception:
@@ -485,43 +419,34 @@ Analyze these visa-related documents and return the required JSON.
         # 3) Consistency checks + score
         profile = analysis.get("extracted_profile") or {}
         checks = self._build_consistency_checks(facts, profile)
-        consistency_score = float(self._consistency_score(checks))
+        consistency_score = self._consistency_score(checks)
 
-        # 4) Load policy rules (selected version if provided)
-        rules, _policy_source = self._load_policy_rules(policy_version)
+        # 4) Hardcoded rules evaluation
+        rules_result = evaluate_rules(facts, checks)
+        rules_score = float(rules_result.get("score") or 0.0)
 
-        # 5) Evaluate policy compliance -> policy_score
-        policy_eval = evaluate_policy(rules, facts, checks)
-        policy_score = float(policy_eval.get("score") or 0.0)
-
-        # 6) Final score (policy-driven)
-        weights = {"policy": 0.45, "llm": 0.25, "consistency": 0.30}
-        final_score = (weights["policy"] * policy_score) + (weights["llm"] * llm_score) + (weights["consistency"] * consistency_score)
+        # 5) Final score = rules + LLM + consistency
+        weights = {"rules": 0.45, "llm": 0.25, "consistency": 0.30}
+        final_score = (weights["rules"] * rules_score) + (weights["llm"] * llm_score) + (weights["consistency"] * consistency_score)
         final_score = max(0.0, min(100.0, final_score))
 
-        # 7) Final risk label based on final_score + policy status
-        # If policy fails badly, force higher risk
-        policy_status = policy_eval.get("status", "NA")
-        if policy_status == "FAIL" and final_score < 70:
-            overall_risk = "High"
+        # risk label
+        if final_score >= 75:
+            overall_risk = "Low"
+        elif final_score >= 55:
+            overall_risk = "Medium"
         else:
-            if final_score >= 75:
-                overall_risk = "Low"
-            elif final_score >= 55:
-                overall_risk = "Medium"
-            else:
-                overall_risk = "High"
+            overall_risk = "High"
 
-        # Override LLM output with FINAL policy-driven result
+        # Override with final computed score
         analysis["overall_score"] = final_score
         analysis["overall_risk"] = overall_risk
 
-        # Attach visible supportive outputs (NOT raw extracted facts)
         analysis["consistency_checks"] = checks
-        analysis["policy_result"] = policy_eval
+        analysis["rules_result"] = rules_result
         analysis["scoring"] = {
             "llm_score": llm_score,
-            "policy_score": policy_score,
+            "rules_score": rules_score,
             "consistency_score": consistency_score,
             "final_score": final_score,
             "weights": weights,
@@ -529,7 +454,7 @@ Analyze these visa-related documents and return the required JSON.
 
         return analysis
 
-    # ---------- SOP ----------
+    # ---------------- SOP ----------------
 
     def analyze_sop(self, sop_text: str) -> dict[str, Any]:
         user_prompt = f"""
@@ -548,10 +473,8 @@ Focus area: {focus}
 {sop_text}
 """.strip()
         result = self._chat_json(SOP_ENHANCE_SYSTEM_PROMPT, user_prompt)
-        # Ensure suggestions have unique ids
         for i, s in enumerate(result.get("suggestions", [])):
             if not s.get("id"):
                 s["id"] = f"s{i + 1}"
-        # Always include the original text so the frontend can rebuild the preview
         result["original_text"] = sop_text
         return result
