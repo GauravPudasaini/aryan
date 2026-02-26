@@ -1,5 +1,18 @@
 const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 
+async function readError(res) {
+  // Try JSON first, then fallback to text
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    const data = await res.json().catch(() => null);
+    const msg = data?.detail || data?.message || JSON.stringify(data);
+    return msg || `Request failed (${res.status})`;
+  }
+  const text = await res.text().catch(() => "");
+  return text || `Request failed (${res.status})`;
+}
+
+// ---------------- VISA REVIEW ----------------
 export async function submitVisaReview({ files }) {
   const form = new FormData();
   form.append("transcript", files.transcript);
@@ -14,39 +27,36 @@ export async function submitVisaReview({ files }) {
     body: form,
   });
 
-  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = data?.detail || "Visa review failed";
-    throw new Error(msg);
+    throw new Error(await readError(res));
   }
-  return data;
+
+  return await res.json();
 }
+
+// ---------------- SOP ANALYZE ----------------
 export async function submitSopAnalyze(sopFile) {
-    const base = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
-  
-    const form = new FormData();
-    form.append("sop_document", sopFile);
-  
-    const res = await fetch(`${base}/api/sop-analyze`, {
-      method: "POST",
-      body: form,
-    });
-  
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(text || `SOP analyze failed (${res.status})`);
-    }
-  
-    return await res.json();
-  }
-
-export async function submitSopEnhance(sopFile, focus = "all") {
-  const base = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
-
   const form = new FormData();
   form.append("sop_document", sopFile);
 
-  const url = new URL(`${base}/api/sop-enhance`);
+  const res = await fetch(`${API_BASE}/api/sop-analyze`, {
+    method: "POST",
+    body: form,
+  });
+
+  if (!res.ok) {
+    throw new Error(await readError(res));
+  }
+
+  return await res.json();
+}
+
+// ---------------- SOP ENHANCE ----------------
+export async function submitSopEnhance(sopFile, focus = "all") {
+  const form = new FormData();
+  form.append("sop_document", sopFile);
+
+  const url = new URL(`${API_BASE}/api/sop-enhance`);
   url.searchParams.set("focus", focus);
 
   const res = await fetch(url.toString(), {
@@ -55,34 +65,30 @@ export async function submitSopEnhance(sopFile, focus = "all") {
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(text || `SOP enhancement failed (${res.status})`);
+    throw new Error(await readError(res));
   }
 
   return await res.json();
 }
 
+// ---------------- VISA CHAT ----------------
 export async function visaChat(message) {
-  const base = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
-
-  const res = await fetch(`${base}/api/visa-chat`, {
+  const res = await fetch(`${API_BASE}/api/visa-chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
   });
 
-  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = data?.detail || `Visa chat failed (${res.status})`;
-    throw new Error(msg);
+    throw new Error(await readError(res));
   }
-  return data;
+
+  return await res.json();
 }
 
+// ---------------- VISA CHAT STREAM ----------------
 export async function visaChatStream(message, { onDelta, signal } = {}) {
-  const base = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
-
-  const res = await fetch(`${base}/api/visa-chat/stream`, {
+  const res = await fetch(`${API_BASE}/api/visa-chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
@@ -90,8 +96,7 @@ export async function visaChatStream(message, { onDelta, signal } = {}) {
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(text || `Visa chat failed (${res.status})`);
+    throw new Error(await readError(res));
   }
 
   if (!res.body) throw new Error("Streaming not supported by this browser");
@@ -103,6 +108,7 @@ export async function visaChatStream(message, { onDelta, signal } = {}) {
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
+
     buffer += decoder.decode(value, { stream: true });
 
     let boundary;
@@ -119,9 +125,6 @@ export async function visaChatStream(message, { onDelta, signal } = {}) {
         if (ln.startsWith("data:")) dataLines.push(ln.slice(5));
       }
 
-      // IMPORTANT: preserve leading spaces in streamed chunks.
-      // Many LLM token streams include a leading space (" can", " help")
-      // and trimming it causes words to join together.
       const data = dataLines.join("\n");
       if (!data) continue;
 

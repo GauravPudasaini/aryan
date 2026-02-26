@@ -1,0 +1,231 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* -----------------------------
+   GLOBAL DESIGN SYSTEM
+------------------------------ */
+
+:root {
+  --bg-dark: #070a14;
+  --bg-light: #f6f7fb;
+
+  --card-dark: rgba(255, 255, 255, 0.06);
+  --card-light: rgba(0, 0, 0, 0.04);
+
+  --text-dark: rgba(255, 255, 255, 0.92);
+  --text-light: rgba(0, 0, 0, 0.88);
+
+  --muted-dark: rgba(255, 255, 255, 0.6);
+  --muted-light: rgba(0, 0, 0, 0.55);
+
+  --border-dark: rgba(255, 255, 255, 0.12);
+  --border-light: rgba(0, 0, 0, 0.1);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply font-sans antialiased;
+  background: radial-gradient(
+      1000px 600px at 10% 0%,
+      rgba(124, 92, 255, 0.2),
+      transparent 60%
+    ),
+    radial-gradient(
+      900px 600px at 90% 10%,
+      rgba(43, 213, 118, 0.15),
+      transparent 60%
+    ),
+    var(--bg-dark);
+  color: var(--text-dark);
+}
+
+/* Light mode */
+.light body {
+  background: var(--bg-light);
+  color: var(--text-light);
+}
+
+/* Card base */
+.glass-card {
+  @apply backdrop-blur-xl border rounded-xl2 p-6 shadow-soft;
+  background: var(--card-dark);
+  border-color: var(--border-dark);
+}
+
+.light .glass-card {
+  background: var(--card-light);
+  border-color: var(--border-light);
+}
+
+/* Buttons */
+.btn-primary {
+  @apply px-5 py-3 rounded-xl font-semibold text-white transition-all duration-200;
+  background: linear-gradient(135deg, #7c5cff, #2bd576);
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 30px rgba(124, 92, 255, 0.35);
+}
+
+.btn-ghost {
+  @apply px-5 py-3 rounded-xl border transition-all duration-200;
+  border-color: var(--border-dark);
+}
+
+.light .btn-ghost {
+  border-color: var(--border-light);
+}
+
+.btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Input fields */
+.input-field {
+  @apply w-full px-4 py-3 rounded-xl border bg-transparent outline-none transition-all duration-200;
+  border-color: var(--border-dark);
+}
+
+.input-field:focus {
+  border-color: #7c5cff;
+  box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.2);
+}
+
+.light .input-field {
+  border-color: var(--border-light);
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(124, 92, 255, 0.6);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Animation utilities */
+.fade-in {
+  animation: fadeIn 0.6s ease forwards;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* =========================================
+   Premium polish (layout rhythm + UI feel)
+========================================= */
+
+:root {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+
+.glass-card {
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.btn-primary {
+  border-radius: 14px;
+  padding: 10px 14px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  transition: transform 120ms ease, filter 120ms ease, background 120ms ease;
+}
+.btn-primary:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.btn-primary:active {
+  transform: translateY(0px);
+}
+
+.btn-ghost {
+  border-radius: 14px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.04);
+  transition: background 120ms ease, transform 120ms ease;
+}
+.btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transform: translateY(-1px);
+}
+.btn-ghost:active {
+  transform: translateY(0px);
+}
+
+.input-field {
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 10px 12px;
+  outline: none;
+}
+.input-field:focus {
+  border-color: rgba(124, 92, 255, 0.45);
+  box-shadow: 0 0 0 4px rgba(124, 92, 255, 0.15);
+}
+
+@media (min-width: 1024px) {
+  main {
+    scroll-margin-top: 20px;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  border: 2px solid rgba(0, 0, 0, 0);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border: 2px solid rgba(0, 0, 0, 0);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 999px;
+}
+
+.shadow-glow {
+  box-shadow: 0 10px 40px rgba(124, 92, 255, 0.20);
+}
+
+.fade-in {
+  animation: fadeInUp 450ms ease both;
+}
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
