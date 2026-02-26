@@ -2,6 +2,8 @@ import { submitVisaReview, submitSopAnalyze, submitSopEnhance } from "./api";
 import { useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import * as Accordion from "@radix-ui/react-accordion";
+import { Document, Packer, Paragraph, TextRun } from "docx";
+import { saveAs } from "file-saver";
 import {
   LayoutDashboard,
   FileUp,
@@ -15,6 +17,16 @@ import {
   Loader2,
   ClipboardList,
   Copy,
+  Download,
+  Undo2,
+  User,
+  Shield,
+  BarChart3,
+  FileCheck,
+  Lightbulb,
+  Target,
+  Info,
+  TrendingUp,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -38,6 +50,7 @@ function normalizeList(value) {
 
 function pickEnhancedText(data) {
   return (
+    data?.enhanced_full ??
     data?.enhancedText ??
     data?.enhanced_text ??
     data?.enhanced_sop ??
@@ -69,6 +82,8 @@ export default function Dashboard({ onBackHome }) {
   const [bank, setBank] = useState(null);
   const [english, setEnglish] = useState(null);
   const [coe, setCoe] = useState(null);
+  const [passport, setPassport] = useState(null);
+  const [citizenship, setCitizenship] = useState(null);
 
   const fileInputRef = useRef(null);
   const [pickFor, setPickFor] = useState(null);
@@ -94,6 +109,8 @@ export default function Dashboard({ onBackHome }) {
     if (pickFor === "bank") setBank(f);
     if (pickFor === "english") setEnglish(f);
     if (pickFor === "coe") setCoe(f);
+    if (pickFor === "passport") setPassport(f);
+    if (pickFor === "citizenship") setCitizenship(f);
 
     e.target.value = "";
   }
@@ -114,15 +131,25 @@ export default function Dashboard({ onBackHome }) {
           bank_statement: bank,
           english_proficiency_test: english,
           coe,
+          passport: passport || undefined,
+          citizenship: citizenship || undefined,
         },
       });
 
       setVisaResult({
         score: data?.overall_score ?? data?.score ?? 0,
-        risk: data?.risk_level ?? data?.risk ?? "Medium",
+        risk: data?.overall_risk ?? data?.risk_level ?? data?.risk ?? "Medium",
+        summary: data?.summary ?? "",
         highlights: normalizeList(data?.strengths),
         weaknesses: normalizeList(data?.weaknesses),
         nextActions: normalizeList(data?.next_actions),
+        recommendations: normalizeList(data?.recommendations),
+        factors: data?.factors ?? [],
+        extractedProfile: data?.extracted_profile ?? {},
+        documentOverview: data?.document_overview ?? [],
+        rulesResult: data?.rules_result ?? null,
+        consistencyChecks: data?.consistency_checks ?? [],
+        scoring: data?.scoring ?? {},
       });
 
       setVisaStatus("done");
@@ -148,7 +175,9 @@ export default function Dashboard({ onBackHome }) {
       const data = await submitSopAnalyze(sopAnalyzeFile);
 
       setSopAnalyzeResult({
-        score: data?.score,
+        score: data?.overall_score ?? data?.score ?? 0,
+        summary: data?.summary ?? "",
+        dimensions: data?.dimensions ?? [],
         strengths: normalizeList(data?.strengths),
         weaknesses: normalizeList(data?.weaknesses),
         improvements: normalizeList(data?.improvements),
@@ -167,6 +196,10 @@ export default function Dashboard({ onBackHome }) {
   const [sopEnhanceStatus, setSopEnhanceStatus] = useState("idle");
   const [sopEnhanceResult, setSopEnhanceResult] = useState(null);
   const sopEnhanceRef = useRef(null);
+  const [acceptedSuggestions, setAcceptedSuggestions] = useState(new Set());
+  const [rejectedSuggestions, setRejectedSuggestions] = useState(new Set());
+  // The live SOP text – starts as original, mutated by accept/reject
+  const [sopLiveText, setSopLiveText] = useState("");
 
   async function runSopEnhance() {
     if (!sopEnhanceFile) return toast.error("Upload SOP first.");
@@ -183,10 +216,17 @@ export default function Dashboard({ onBackHome }) {
         pickEnhancedText(data) ||
         applySuggestionsToText(data?.original_text || "", suggestions);
 
+      const originalText = data?.original_text || enhanced || "";
+
       setSopEnhanceResult({
+        originalText,
         enhancedText: enhanced,
         suggestions,
       });
+      // Live text starts as the original SOP (falls back to enhanced if original unavailable)
+      setSopLiveText(originalText);
+      setAcceptedSuggestions(new Set());
+      setRejectedSuggestions(new Set());
 
       setSopEnhanceStatus("done");
       toast.success("SOP enhanced ✅");
@@ -195,6 +235,69 @@ export default function Dashboard({ onBackHome }) {
       toast.error(err.message);
     }
   }
+
+  function acceptSuggestion(suggestion) {
+    const key = suggestion.id || `${suggestion.original}-${suggestion.suggested}`;
+    // Apply this suggestion to the live SOP text
+    setSopLiveText((prev) => prev.replace(suggestion.original, suggestion.suggested));
+    setAcceptedSuggestions((prev) => new Set(prev).add(key));
+    toast.success("Suggestion applied ✅");
+  }
+
+  function rejectSuggestion(suggestion) {
+    const key = suggestion.id || `${suggestion.original}-${suggestion.suggested}`;
+    setRejectedSuggestions((prev) => new Set(prev).add(key));
+    toast("Suggestion dismissed");
+  }
+
+  function undoAcceptSuggestion(suggestion) {
+    const key = suggestion.id || `${suggestion.original}-${suggestion.suggested}`;
+    // Reverse: replace the suggested text back with the original
+    setSopLiveText((prev) => prev.replace(suggestion.suggested, suggestion.original));
+    setAcceptedSuggestions((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    toast.success("Suggestion undone");
+  }
+
+  function undoRejectSuggestion(suggestion) {
+    const key = suggestion.id || `${suggestion.original}-${suggestion.suggested}`;
+    setRejectedSuggestions((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    toast.success("Suggestion restored");
+  }
+
+  function applyAllSuggestions() {
+    const remaining = (sopEnhanceResult?.suggestions || []).filter((s) => {
+      const key = s.id || `${s.original}-${s.suggested}`;
+      return !acceptedSuggestions.has(key) && !rejectedSuggestions.has(key);
+    });
+    if (remaining.length === 0) return toast("No pending suggestions.");
+
+    setSopLiveText((prev) => {
+      let text = prev;
+      for (const s of remaining) {
+        if (s.original && s.suggested) {
+          text = text.replace(s.original, s.suggested);
+        }
+      }
+      return text;
+    });
+    setAcceptedSuggestions((prev) => {
+      const next = new Set(prev);
+      for (const s of remaining) {
+        next.add(s.id || `${s.original}-${s.suggested}`);
+      }
+      return next;
+    });
+    toast.success(`Applied ${remaining.length} suggestion(s) ✅`);
+  }
+
   function Pill({ tone = "neutral", children }) {
     const base =
       "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold";
@@ -417,6 +520,14 @@ export default function Dashboard({ onBackHome }) {
                     <UploadTile label="CoE" file={coe} onPick={() => openPicker("coe")} />
                   </div>
 
+                  <div className="mt-3 border-t border-white/10 pt-3">
+                    <div className="mb-2 text-xs font-semibold uppercase opacity-50">Optional — helps avoid warnings</div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <UploadTile label="Passport" file={passport} onPick={() => openPicker("passport")} />
+                      <UploadTile label="Citizenship / Identity Doc" file={citizenship} onPick={() => openPicker("citizenship")} />
+                    </div>
+                  </div>
+
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <PrimaryButton onClick={runVisa} disabled={!canRun || visaStatus === "loading"}>
                       {visaStatus === "loading" ? (
@@ -462,35 +573,340 @@ export default function Dashboard({ onBackHome }) {
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.25 }}
-                      className="rounded-2xl border border-white/10 bg-white/5 p-4"
+                      className="space-y-4"
                     >
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="text-sm font-bold">Overall Score</div>
-                        <Pill tone="ok">{visaResult.score} / 100</Pill>
-                        <div className="text-sm font-bold">Risk</div>
-                        <Pill tone="warn">{visaResult.risk}</Pill>
+                      {/* ── SCORE HEADER ── */}
+                      <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div className="flex items-center gap-2">
+                            <div className={cn(
+                              "flex h-14 w-14 items-center justify-center rounded-2xl text-xl font-black",
+                              visaResult.score >= 75
+                                ? "bg-emerald-400/15 text-emerald-300"
+                                : visaResult.score >= 55
+                                ? "bg-amber-400/15 text-amber-300"
+                                : "bg-red-500/15 text-red-300"
+                            )}>
+                              {Math.round(visaResult.score)}
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold">Overall Score</div>
+                              <div className="text-xs opacity-60">out of 100</div>
+                            </div>
+                          </div>
+                          <Pill tone={visaResult.risk === "Low" ? "ok" : visaResult.risk === "High" ? "bad" : "warn"}>
+                            <Shield className="h-3.5 w-3.5" />
+                            {visaResult.risk} Risk
+                          </Pill>
+                        </div>
+                        {visaResult.summary ? (
+                          <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-sm leading-relaxed opacity-90">
+                            <div className="mb-1 flex items-center gap-1.5 text-xs font-bold uppercase opacity-60">
+                              <Info className="h-3.5 w-3.5" /> Summary
+                            </div>
+                            {visaResult.summary}
+                          </div>
+                        ) : null}
+                        {/* Score breakdown */}
+                        {visaResult.scoring?.final_score != null ? (
+                          <div className="mt-3 flex flex-wrap gap-3 text-xs opacity-70">
+                            <span>LLM: {Math.round(visaResult.scoring.llm_score ?? 0)}</span>
+                            <span>Rules: {Math.round(visaResult.scoring.rules_score ?? 0)}</span>
+                            <span>Consistency: {Math.round(visaResult.scoring.consistency_score ?? 0)}</span>
+                          </div>
+                        ) : null}
                       </div>
 
-                      <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                        <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                          <div className="text-xs font-bold uppercase opacity-70">Strengths</div>
-                          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm opacity-85">
-                            {visaResult.highlights.map((x, i) => <li key={i}>{x}</li>)}
-                          </ul>
+                      {/* ── PERSONAL INFORMATION ── */}
+                      {visaResult.extractedProfile && Object.keys(visaResult.extractedProfile).length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <User className="h-4 w-4 opacity-70" />
+                            <div className="text-sm font-bold">Applicant Profile</div>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {[
+                              ["Full Name", visaResult.extractedProfile.full_name],
+                              ["Nationality", visaResult.extractedProfile.nationality || visaResult.extractedProfile.country_of_origin],
+                              ["Country of Origin", visaResult.extractedProfile.country_of_origin],
+                              ["Destination", visaResult.extractedProfile.destination_country],
+                              ["Program", visaResult.extractedProfile.program],
+                              ["Institution", visaResult.extractedProfile.institution],
+                              ["Passport No.", visaResult.extractedProfile.passport_number],
+                              ["Passport Expiry", visaResult.extractedProfile.passport_expiry],
+                            ]
+                              .filter(([, v]) => v)
+                              .map(([label, value]) => (
+                                <div key={label} className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                                  <div className="text-[11px] font-semibold uppercase opacity-50">{label}</div>
+                                  <div className="mt-0.5 text-sm">{value}</div>
+                                </div>
+                              ))}
+                          </div>
+                          {/* Detailed summaries */}
+                          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                            {[
+                              ["Financial Summary", visaResult.extractedProfile.funds_summary],
+                              ["English Summary", visaResult.extractedProfile.english_summary],
+                              ["Timeline", visaResult.extractedProfile.timeline_summary],
+                            ]
+                              .filter(([, v]) => v)
+                              .map(([label, value]) => (
+                                <div key={label} className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                                  <div className="text-[11px] font-semibold uppercase opacity-50">{label}</div>
+                                  <div className="mt-1 text-sm leading-relaxed opacity-85">{value}</div>
+                                </div>
+                              ))}
+                          </div>
                         </div>
-                        <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                          <div className="text-xs font-bold uppercase opacity-70">Weaknesses</div>
-                          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm opacity-85">
-                            {visaResult.weaknesses.map((x, i) => <li key={i}>{x}</li>)}
-                          </ul>
+                      ) : null}
+
+                      {/* ── DOCUMENT OVERVIEW ── */}
+                      {visaResult.documentOverview?.length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <FileCheck className="h-4 w-4 opacity-70" />
+                            <div className="text-sm font-bold">Documents Reviewed</div>
+                          </div>
+                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {visaResult.documentOverview.map((doc, i) => (
+                              <div key={i} className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                                <FileText className="h-4 w-4 shrink-0 opacity-50" />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold">{doc.type}</div>
+                                  <div className="truncate text-xs opacity-50">
+                                    {doc.filename}
+                                    {doc.is_image ? " (image)" : ` · ${doc.extracted_chars?.toLocaleString() ?? "?"} chars`}
+                                  </div>
+                                </div>
+                                <CheckCircle2 className="ml-auto h-4 w-4 shrink-0 text-emerald-400" />
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                        <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                          <div className="text-xs font-bold uppercase opacity-70">Next Actions</div>
-                          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm opacity-85">
-                            {visaResult.nextActions.map((x, i) => <li key={i}>{x}</li>)}
-                          </ul>
+                      ) : null}
+
+                      {/* ── RISK FACTOR ANALYSIS ── */}
+                      {visaResult.factors?.length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <BarChart3 className="h-4 w-4 opacity-70" />
+                            <div className="text-sm font-bold">Risk Factor Analysis</div>
+                          </div>
+                          <div className="space-y-3">
+                            {visaResult.factors.map((f, i) => {
+                              const tone = f.risk === "Low" ? "ok" : f.risk === "High" ? "bad" : "warn";
+                              const barColor =
+                                f.risk === "Low"
+                                  ? "bg-emerald-400"
+                                  : f.risk === "High"
+                                  ? "bg-red-500"
+                                  : "bg-amber-400";
+                              return (
+                                <div key={i} className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center gap-2">
+                                      <div className="text-sm font-bold">{f.name}</div>
+                                      <Pill tone={tone}>{f.risk}</Pill>
+                                    </div>
+                                    <div className="text-lg font-black tabular-nums">{f.score}</div>
+                                  </div>
+                                  {/* Score bar */}
+                                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                    <div
+                                      className={cn("h-full rounded-full transition-all", barColor)}
+                                      style={{ width: `${Math.min(100, f.score)}%` }}
+                                    />
+                                  </div>
+                                  {f.feedback ? (
+                                    <div className="mt-3 text-sm leading-relaxed opacity-85">
+                                      <span className="font-semibold opacity-70">Assessment: </span>{f.feedback}
+                                    </div>
+                                  ) : null}
+                                  {f.evidence ? (
+                                    <div className="mt-1.5 rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2 text-xs italic leading-relaxed opacity-65">
+                                      <span className="not-italic font-semibold">Evidence: </span>{f.evidence}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
+                      ) : null}
+
+                      {/* ── CONSISTENCY CHECKS ── */}
+                      {visaResult.consistencyChecks?.length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <ClipboardList className="h-4 w-4 opacity-70" />
+                            <div className="text-sm font-bold">Consistency Checks</div>
+                          </div>
+                          <div className="space-y-2">
+                            {visaResult.consistencyChecks.map((c, i) => {
+                              const icon =
+                                c.status === "PASS" ? (
+                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                                ) : c.status === "FAIL" ? (
+                                  <XCircle className="h-4 w-4 shrink-0 text-red-400" />
+                                ) : (
+                                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                                );
+                              return (
+                                <div key={i} className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+                                  {icon}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <div className="text-sm font-semibold">{c.check}</div>
+                                      <Pill
+                                        tone={c.status === "PASS" ? "ok" : c.status === "FAIL" ? "bad" : "warn"}
+                                      >
+                                        {c.status}
+                                      </Pill>
+                                    </div>
+                                    {c.details ? (
+                                      <div className="mt-1 text-sm leading-relaxed opacity-75">{c.details}</div>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {/* ── RULES EVALUATION ── */}
+                      {visaResult.rulesResult?.breakdown?.length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <Shield className="h-4 w-4 opacity-70" />
+                              <div className="text-sm font-bold">Rules Evaluation</div>
+                            </div>
+                            <Pill
+                              tone={
+                                visaResult.rulesResult.status === "PASS"
+                                  ? "ok"
+                                  : visaResult.rulesResult.status === "FAIL"
+                                  ? "bad"
+                                  : "warn"
+                              }
+                            >
+                              {visaResult.rulesResult.status} · {Math.round(visaResult.rulesResult.score ?? 0)}pts
+                            </Pill>
+                          </div>
+                          <div className="space-y-2">
+                            {visaResult.rulesResult.breakdown.map((r, i) => {
+                              const icon =
+                                r.status === "PASS" ? (
+                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                                ) : r.status === "FAIL" ? (
+                                  <XCircle className="h-4 w-4 shrink-0 text-red-400" />
+                                ) : (
+                                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                                );
+                              return (
+                                <div key={i} className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+                                  {icon}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="text-sm font-semibold">{r.rule}</div>
+                                      <span className="shrink-0 text-xs tabular-nums opacity-60">
+                                        {r.points > 0 ? `+${r.points}` : r.points} pts
+                                      </span>
+                                    </div>
+                                    {r.details ? (
+                                      <div className="mt-1 text-sm leading-relaxed opacity-75">{r.details}</div>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {visaResult.rulesResult.failed_rules?.length > 0 ? (
+                            <div className="mt-3 rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-2.5 text-sm">
+                              <span className="font-semibold text-red-300">Failed rules: </span>
+                              <span className="opacity-85">{visaResult.rulesResult.failed_rules.join(", ")}</span>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {/* ── STRENGTHS & WEAKNESSES ── */}
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        {visaResult.highlights?.length > 0 ? (
+                          <div className="rounded-2xl border border-emerald-400/20 bg-emerald-400/5 p-5">
+                            <div className="mb-3 flex items-center gap-2">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                              <div className="text-sm font-bold text-emerald-200">Strengths</div>
+                            </div>
+                            <ul className="space-y-2">
+                              {visaResult.highlights.map((x, i) => (
+                                <li key={i} className="flex items-start gap-2 text-sm leading-relaxed opacity-85">
+                                  <TrendingUp className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                  {x}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {visaResult.weaknesses?.length > 0 ? (
+                          <div className="rounded-2xl border border-red-500/20 bg-red-500/5 p-5">
+                            <div className="mb-3 flex items-center gap-2">
+                              <AlertTriangle className="h-4 w-4 text-red-400" />
+                              <div className="text-sm font-bold text-red-200">Weaknesses</div>
+                            </div>
+                            <ul className="space-y-2">
+                              {visaResult.weaknesses.map((x, i) => (
+                                <li key={i} className="flex items-start gap-2 text-sm leading-relaxed opacity-85">
+                                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                                  {x}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
                       </div>
+
+                      {/* ── RECOMMENDATIONS ── */}
+                      {visaResult.recommendations?.length > 0 ? (
+                        <div className="rounded-2xl border border-brand-400/20 bg-brand-500/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <Lightbulb className="h-4 w-4 text-brand-300" />
+                            <div className="text-sm font-bold text-brand-200">Recommendations</div>
+                          </div>
+                          <ul className="space-y-2">
+                            {visaResult.recommendations.map((x, i) => (
+                              <li key={i} className="flex items-start gap-2 text-sm leading-relaxed opacity-85">
+                                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-[10px] font-bold text-brand-300">
+                                  {i + 1}
+                                </span>
+                                {x}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {/* ── NEXT ACTIONS ── */}
+                      {visaResult.nextActions?.length > 0 ? (
+                        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                          <div className="mb-3 flex items-center gap-2">
+                            <Target className="h-4 w-4 opacity-70" />
+                            <div className="text-sm font-bold">Next Actions</div>
+                          </div>
+                          <ul className="space-y-2">
+                            {visaResult.nextActions.map((x, i) => (
+                              <li key={i} className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+                                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold">
+                                  {i + 1}
+                                </span>
+                                <div className="text-sm leading-relaxed opacity-85">{x}</div>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                     </motion.div>
                   ) : null}
                 </Card>
@@ -619,58 +1035,156 @@ export default function Dashboard({ onBackHome }) {
 
                   {sopEnhanceStatus === "done" && sopEnhanceResult ? (
                     <div className="grid gap-3 lg:grid-cols-2">
+                      {/* LEFT — Your SOP (live, updates on accept) */}
                       <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <div className="mb-2 text-xs font-bold uppercase opacity-70">Enhanced SOP</div>
+                        <div className="mb-2 text-xs font-bold uppercase opacity-70">Your SOP</div>
                         <div className="max-h-[380px] overflow-auto whitespace-pre-wrap text-sm opacity-90">
-                          {sopEnhanceResult.enhancedText || "No enhanced text returned."}
+                          {sopLiveText || "No SOP text available."}
                         </div>
 
-                        <div className="mt-3">
+                        <div className="mt-3 flex gap-2 flex-wrap">
                           <GhostButton
                             onClick={async () => {
                               try {
-                                await navigator.clipboard.writeText(
-                                  sopEnhanceResult.enhancedText || ""
-                                );
-                                toast.success("Copied enhanced SOP ✅");
+                                await navigator.clipboard.writeText(sopLiveText || "");
+                                toast.success("Copied SOP ✅");
                               } catch {
                                 toast.error("Copy failed.");
                               }
                             }}
                           >
                             <Copy className="h-4 w-4" />
-                            Copy Enhanced SOP
+                            Copy SOP
+                          </GhostButton>
+                          <GhostButton
+                            onClick={async () => {
+                              try {
+                                const text = sopLiveText || "";
+                                if (!text) return toast.error("No SOP text to export.");
+                                const paragraphs = text.split(/\n/).map(
+                                  (line) =>
+                                    new Paragraph({
+                                      children: [new TextRun({ text: line, size: 24 })],
+                                      spacing: { after: 120 },
+                                    })
+                                );
+                                const doc = new Document({
+                                  sections: [{ children: paragraphs }],
+                                });
+                                const blob = await Packer.toBlob(doc);
+                                saveAs(blob, "Enhanced_SOP.docx");
+                                toast.success("SOP exported as DOCX ✅");
+                              } catch {
+                                toast.error("Export failed.");
+                              }
+                            }}
+                          >
+                            <Download className="h-4 w-4" />
+                            Export SOP
                           </GhostButton>
                         </div>
                       </div>
 
+                      {/* RIGHT — Suggestions */}
                       <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <div className="mb-2 text-xs font-bold uppercase opacity-70">Suggestions</div>
-                        <div className="max-h-[380px] overflow-auto space-y-3">
-                          {(sopEnhanceResult.suggestions || []).map((s) => (
-                            <div
-                              key={s.id || `${s.original}-${s.suggested}`}
-                              className="rounded-xl border border-white/10 bg-white/5 p-3"
+                        <div className="mb-2 flex items-center justify-between">
+                          <div className="text-xs font-bold uppercase opacity-70">Suggestions</div>
+                          {/* Apply All button */}
+                          {(sopEnhanceResult.suggestions || []).some((s) => {
+                            const k = s.id || `${s.original}-${s.suggested}`;
+                            return !acceptedSuggestions.has(k) && !rejectedSuggestions.has(k);
+                          }) ? (
+                            <button
+                              type="button"
+                              onClick={applyAllSuggestions}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-brand-400/25 bg-brand-500/10 px-3 py-1.5 text-xs font-semibold text-brand-200 transition hover:bg-brand-500/20"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="text-sm font-bold">{s.category || "Suggestion"}</div>
-                                <Pill tone="brand">{s.id || "—"}</Pill>
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Apply All
+                            </button>
+                          ) : null}
+                        </div>
+                        <div className="max-h-[380px] overflow-auto space-y-3">
+                          {(sopEnhanceResult.suggestions || []).map((s) => {
+                            const key = s.id || `${s.original}-${s.suggested}`;
+                            const isAccepted = acceptedSuggestions.has(key);
+                            const isRejected = rejectedSuggestions.has(key);
+                            const isHandled = isAccepted || isRejected;
+
+                            return (
+                              <div
+                                key={key}
+                                className={cn(
+                                  "rounded-xl border p-3 transition-all duration-300",
+                                  isAccepted
+                                    ? "border-emerald-400/30 bg-emerald-400/10 opacity-75"
+                                    : isRejected
+                                    ? "border-white/5 bg-white/[0.02] opacity-50"
+                                    : "border-white/10 bg-white/5"
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="text-sm font-bold">{s.category || "Suggestion"}</div>
+                                  <Pill tone={isAccepted ? "ok" : isRejected ? "neutral" : "brand"}>
+                                    {isAccepted ? "Accepted" : isRejected ? "Dismissed" : s.id || "—"}
+                                  </Pill>
+                                </div>
+
+                                <div className="mt-2 text-xs opacity-70">Original</div>
+                                <div className={cn("text-sm", isAccepted ? "line-through opacity-60" : "opacity-90")}>
+                                  {s.original}
+                                </div>
+
+                                <div className="mt-2 text-xs opacity-70">Suggested</div>
+                                <div className={cn("text-sm", isAccepted ? "text-emerald-300 font-medium" : "opacity-90")}>
+                                  {s.suggested}
+                                </div>
+
+                                {s.reason ? (
+                                  <>
+                                    <div className="mt-2 text-xs opacity-70">Reason</div>
+                                    <div className="text-sm opacity-80">{s.reason}</div>
+                                  </>
+                                ) : null}
+
+                                {!isHandled ? (
+                                  <div className="mt-3 flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => acceptSuggestion(s)}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-400/20"
+                                    >
+                                      <CheckCircle2 className="h-3.5 w-3.5" />
+                                      Accept
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => rejectSuggestion(s)}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold opacity-70 transition hover:bg-white/10"
+                                    >
+                                      <XCircle className="h-3.5 w-3.5" />
+                                      Reject
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="mt-3 flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        isAccepted
+                                          ? undoAcceptSuggestion(s)
+                                          : undoRejectSuggestion(s)
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-400/20"
+                                    >
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                      Undo
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-
-                              <div className="mt-2 text-xs opacity-70">Original</div>
-                              <div className="text-sm opacity-90">{s.original}</div>
-
-                              <div className="mt-2 text-xs opacity-70">Suggested</div>
-                              <div className="text-sm opacity-90">{s.suggested}</div>
-
-                              {s.reason ? (
-                                <>
-                                  <div className="mt-2 text-xs opacity-70">Reason</div>
-                                  <div className="text-sm opacity-80">{s.reason}</div>
-                                </>
-                              ) : null}
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     </div>

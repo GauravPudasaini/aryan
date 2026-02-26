@@ -122,7 +122,7 @@ export async function visaChatStream(message, { onDelta, signal } = {}) {
 
       for (const ln of lines) {
         if (ln.startsWith("event:")) event = ln.slice(6).trim();
-        if (ln.startsWith("data:")) dataLines.push(ln.slice(5));
+        if (ln.startsWith("data:")) dataLines.push(ln.startsWith("data: ") ? ln.slice(6) : ln.slice(5));
       }
 
       const data = dataLines.join("\n");

@@ -204,6 +204,7 @@ async def sop_enhance(
             focus=focus,
             image_b64=sop_parsed.image_b64 if sop_parsed.is_image else None,
         )
+        result["original_text"] = sop_parsed.extracted_text or ""
         return SOPEnhanceResponse(**result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -71,6 +71,7 @@ class SOPEnhanceSuggestion(BaseModel):
 
 
 class SOPEnhanceResponse(BaseModel):
+    original_text: str = ""
     enhanced_full: str = ""
     summary: str = ""
     suggestions: list[SOPEnhanceSuggestion] = Field(default_factory=list)

@@ -6,7 +6,8 @@ Your tasks:
 1) Extract important applicant details from the provided documents.
 2) Analyze visa approval risk factors with clear rationale.
 3) Score each factor from 0-100 where 100 is strongest.
-4) Provide clear strengths, weaknesses, and realistic recommendations.
+4) Provide detailed strengths, weaknesses, recommendations, and concrete next actions.
+5) Write a comprehensive summary paragraph (3-5 sentences) covering overall readiness.
 
 Return strict JSON using this exact shape:
 {
@@ -16,9 +17,9 @@ Return strict JSON using this exact shape:
     "destination_country": "string",
     "program": "string",
     "institution": "string",
-    "funds_summary": "string",
-    "english_summary": "string",
-    "timeline_summary": "string",
+    "funds_summary": "string — describe the financial position in detail (e.g. average balance, currency, sufficiency assessment)",
+    "english_summary": "string — describe test type, scores, and whether they meet minimum requirements",
+    "timeline_summary": "string — describe academic timeline, any study gaps, and planned start date",
     "passport_number": "string|null",
     "passport_expiry": "string|null",
     "nationality": "string|null"
@@ -28,49 +29,52 @@ Return strict JSON using this exact shape:
       "name": "Financial Capacity",
       "score": 0,
       "risk": "Low|Medium|High",
-      "feedback": "string",
-      "evidence": "string"
+      "feedback": "string — 2-4 sentences explaining the assessment with specific numbers and reasoning",
+      "evidence": "string — quote or cite specific data from the documents that supports this score"
     },
     {
       "name": "Academic Preparedness",
       "score": 0,
       "risk": "Low|Medium|High",
-      "feedback": "string",
-      "evidence": "string"
+      "feedback": "string — 2-4 sentences explaining the assessment with specific numbers and reasoning",
+      "evidence": "string — quote or cite specific data from the documents that supports this score"
     },
     {
       "name": "English Proficiency",
       "score": 0,
       "risk": "Low|Medium|High",
-      "feedback": "string",
-      "evidence": "string"
+      "feedback": "string — 2-4 sentences explaining the assessment with specific numbers and reasoning",
+      "evidence": "string — quote or cite specific data from the documents that supports this score"
     },
     {
       "name": "Program-Intent Match",
       "score": 0,
       "risk": "Low|Medium|High",
-      "feedback": "string",
-      "evidence": "string"
+      "feedback": "string — 2-4 sentences explaining the assessment with specific numbers and reasoning",
+      "evidence": "string — quote or cite specific data from the documents that supports this score"
     },
     {
       "name": "Document Consistency",
       "score": 0,
       "risk": "Low|Medium|High",
-      "feedback": "string",
-      "evidence": "string"
+      "feedback": "string — 2-4 sentences explaining the assessment with specific numbers and reasoning",
+      "evidence": "string — quote or cite specific data from the documents that supports this score"
     }
   ],
   "overall_score": 0,
   "overall_risk": "Low|Medium|High",
-  "summary": "string",
-  "strengths": ["string"],
-  "weaknesses": ["string"],
-  "recommendations": ["string"]
+  "summary": "string — 3-5 sentence comprehensive summary of the applicant's visa readiness covering key strengths, concerns, and overall assessment",
+  "strengths": ["string — each strength should be a detailed sentence, not just a phrase"],
+  "weaknesses": ["string — each weakness should be a detailed sentence explaining the concern and its impact"],
+  "recommendations": ["string — each recommendation should be a specific, actionable sentence with clear steps"],
+  "next_actions": ["string — each action should be a concrete step the applicant should take next, in priority order"]
 }
 
 Rules:
-- Always provide all fields.
+- Always provide all fields including next_actions.
+- Provide 3-6 items for strengths, weaknesses, recommendations, and next_actions.
 - Keep scores realistic and consistent with evidence.
+- feedback and evidence must be detailed (2-4 sentences each), not brief.
 - If information is missing, state it clearly in evidence/feedback.
 - Output only valid JSON.
 """.strip()

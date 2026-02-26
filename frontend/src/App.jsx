@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowRight,
   Sparkles,
@@ -8,8 +8,14 @@ import {
   MessageCircle,
   X,
   Send,
+  Loader2,
+  Bot,
+  RotateCcw,
 } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import Dashboard from "./Dashboard.jsx";
+import { visaChatStream } from "./api";
 
 export default function App() {
   const [dark, setDark] = useState(true);
@@ -219,6 +225,8 @@ function Feature({ icon, title, desc }) {
 -------------------------------- */
 function FloatingChatWidget({ open, setOpen, input, setInput, messages, setMessages }) {
   const listRef = useRef(null);
+  const [isSending, setIsSending] = useState(false);
+  const abortRef = useRef(null);
 
   useEffect(() => {
     if (!open) return;
@@ -228,17 +236,47 @@ function FloatingChatWidget({ open, setOpen, input, setInput, messages, setMessa
     });
   }, [open, messages]);
 
-  function send() {
+  async function send() {
     const text = input.trim();
-    if (!text) return;
+    if (!text || isSending) return;
 
     const userMsg = { id: `${Date.now()}-u`, role: "user", content: text };
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
+    setIsSending(true);
 
-    const reply = buildQuickReply(text);
-    const botMsg = { id: `${Date.now()}-a`, role: "assistant", content: reply };
-    setTimeout(() => setMessages((prev) => [...prev, botMsg]), 300);
+    const botId = `${Date.now()}-a`;
+    const botMsg = { id: botId, role: "assistant", content: "" };
+    setMessages((prev) => [...prev, botMsg]);
+
+    try {
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      await visaChatStream(text, {
+        signal: controller.signal,
+        onDelta(chunk) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botId ? { ...m, content: m.content + chunk } : m
+            )
+          );
+        },
+      });
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === botId
+              ? { ...m, content: m.content || `Sorry, something went wrong: ${err.message}` }
+              : m
+          )
+        );
+      }
+    } finally {
+      setIsSending(false);
+      abortRef.current = null;
+    }
   }
 
   return (
@@ -296,7 +334,7 @@ function FloatingChatWidget({ open, setOpen, input, setInput, messages, setMessa
                     : "mr-auto max-w-[85%] rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm"
                 }
               >
-                {m.content}
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
               </div>
             ))}
           </div>
@@ -309,6 +347,7 @@ function FloatingChatWidget({ open, setOpen, input, setInput, messages, setMessa
                 onChange={(e) => setInput(e.target.value)}
                 className="input-field resize-none"
                 placeholder="Ask about documents, SOP, financial proof…"
+                disabled={isSending}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -321,8 +360,9 @@ function FloatingChatWidget({ open, setOpen, input, setInput, messages, setMessa
                 onClick={send}
                 className="btn-primary rounded-xl px-3 py-3"
                 aria-label="Send"
+                disabled={isSending}
               >
-                <Send className="h-4 w-4" />
+                {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               </button>
             </div>
             <div className="mt-2 text-[11px] opacity-60">
